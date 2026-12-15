@@ -31,7 +31,10 @@ const result = await build({
   entryPoints: [at('src/main.js')],
   bundle: true,
   format: 'iife',
-  target: ['es2020', 'safari14'],
+  // Safari 15 and later (September 2021). esbuild 0.28 refuses to build this code for Safari 14
+  // ("transforming destructuring ... is not supported yet"); with esbuild 0.25 the two targets
+  // give the same file, byte for byte.
+  target: ['es2020', 'safari15'],
   minify: true,
   legalComments: 'none',
   write: false,
