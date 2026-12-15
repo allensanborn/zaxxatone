@@ -1643,10 +1643,18 @@ async function flowHostileMidi() {
   const s = await open({ viewport: { width: 900, height: 700 } });
   try {
     const { page } = s;
-    // the page must stay alive: a timer inside it keeps counting while each file is read
+    // the page must stay alive: a timer inside it keeps counting while each file is read,
+    // and notes the longest it was ever kept waiting for its turn
     await page.evaluate(() => {
       window.__beats = 0;
-      setInterval(() => window.__beats++, 50);
+      window.__stall = 0;
+      let last = performance.now();
+      setInterval(() => {
+        const now = performance.now();
+        window.__stall = Math.max(window.__stall, now - last);
+        last = now;
+        window.__beats++;
+      }, 50);
     });
     const give = async (name, bytes) => {
       const t0 = Date.now();
@@ -1684,8 +1692,12 @@ async function flowHostileMidi() {
     out.push(['nonsense behind a MIDI header: refused with a reason', !d.sheet && d.problem.length > 10, d.problem]);
     await page.click('#problemBack');
 
-    const beats = await page.evaluate(() => window.__beats);
-    out.push(['damaged files: the page stayed alive throughout', beats > 5, `${beats} ticks`]);
+    // alive means the timer is still ticking now and was never held up for long; how many
+    // ticks there were says only how quickly the files were dealt with
+    const before = await page.evaluate(() => window.__beats);
+    await page.waitForFunction((n) => window.__beats > n, before, { timeout: 5000 }).catch(() => {});
+    const alive = await page.evaluate(() => ({ beats: window.__beats, stall: Math.round(window.__stall) }));
+    out.push(['damaged files: the page stayed alive throughout', alive.beats > before && alive.stall < 3000, `${alive.beats} ticks, longest wait ${alive.stall} ms`]);
 
     // the visit after: this is where the first file used to hang the page for good
     await page.reload();
