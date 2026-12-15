@@ -57,7 +57,7 @@ Import the files in [`.github/rulesets`](../.github/rulesets) with New ruleset â
 | CI-Tests | "Build and publish" runs the tests on every pull request. | Changes have to arrive as pull requests. | 10 |
 | CII-Best-Practices | | The badge from bestpractices.dev: in progress 2, passing 5, silver 7, gold 10. Silver and gold ask for more than one person. | 5 with one maintainer |
 | Code-Review | `CODEOWNERS` | A second person who approves changes. Unreviewed changes by a human score 0. | 0 with one maintainer |
-| Contributors | | Contributors from at least three organisations. | 0 for now |
+| Contributors | | Contributors from at least three organisations. | 3 for now: the first run counted one |
 | Dangerous-Workflow | No workflow runs on `pull_request_target` or puts untrusted text into a script. | | 10 |
 | Dependency-Update-Tool | `.github/dependabot.yml` | Dependabot turned on. | 10 |
 | Fuzzing | Property-based tests with fast-check (`tests/properties.test.js`), run with the unit tests. | | 10 |
@@ -69,9 +69,11 @@ Import the files in [`.github/rulesets`](../.github/rulesets) with New ruleset â
 | Security-Policy | `SECURITY.md` | | 10 |
 | Signed-Releases | `.github/workflows/release.yml` attaches signed build provenance to each release. | A public repository (attestations), and a first release. Not scored while there is no release. | 10 |
 | Token-Permissions | Every workflow starts read-only and gives a job a write permission only where it is used. | | 10 |
-| Vulnerabilities | None known when this was written: npm's advisory check on the lockfile found none on 15 December 2026. | Dependabot alerts on, to hear about new ones. While the repository is private no workflow asks an advisory database again (dependency review is skipped). | 10 |
+| Vulnerabilities | The Scorecard workflow asks the OSV database about the lockfile on every push to `main` and once a week, on a private repository too. Its first run, on 15 December 2026, found none. | Dependabot alerts on, to hear about new ones between runs. | 10 |
 
 Two of the checks cannot be satisfied by one person however the repository is set up (Code-Review and Contributors), and Maintained only needs time to pass.
+
+The first run on GitHub, on 15 December 2026, with the repository private and none of the settings above made yet, scored 7.0 overall. Every check that the files decide scored 10: Binary-Artifacts, Dangerous-Workflow, Dependency-Update-Tool, Fuzzing, License, Pinned-Dependencies, SAST, Security-Policy, Token-Permissions and Vulnerabilities. Contributors scored 3. Branch-Protection, CII-Best-Practices, Code-Review and Maintained scored 0. CI-Tests, Packaging and Signed-Releases were not scored, for want of a pull request, a package and a release. While the repository is private the result is not published; it is kept with each run of the Scorecard workflow, as a file and in the job's log.
 
 Branch-Protection would read 8 instead of 4 if the ruleset asked for one approval and exempted the owner from it. That would score better and protect nothing, so the ruleset here does not do it.
 
