@@ -23,7 +23,7 @@ const result = await build({
 });
 const isomerLicense = (await readFile(at('node_modules/isomer/LICENSE'), 'utf8')).trim();
 const banner = `/*
-Pitch Pilot. Source: experiments/pitch-pilot in the repository this file came from.
+Pitch Pilot. Built by tools/build.mjs from the sources in the pitch-pilot repository.
 Scenery sprites: "Space Kit" by Kenney (kenney.nl), Creative Commons Zero (CC0).
 Includes Isomer 0.2.6 (https://github.com/jdan/isomer):
 

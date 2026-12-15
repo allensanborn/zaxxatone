@@ -9,7 +9,7 @@ It starts with a warm-up scale and ten public-domain Christmas tunes, and you ca
 The whole game is one file: [`dist/pitch-pilot.html`](dist/pitch-pilot.html). It needs no server and no network.
 
 - **On a computer:** open the file in Chrome, Edge or Firefox and allow the microphone when asked. (Not checked in Safari, which may refuse the microphone to a page opened from disk.)
-- **On a phone or tablet:** browsers only give the microphone to pages served over `https`, so the file has to be put on a web host first. Any static host will do; it is a single file. Touch and Demo modes work without that.
+- **On a phone or tablet:** browsers only give the microphone to pages served over `https`, so the game has to be on a web host first. This repository can publish itself to GitHub Pages (see [Publishing](#publishing)); any other static host will do as well, since the game is a single file. Touch and Demo modes work without that.
 - **Inside a preview viewer that blocks the microphone** (the Claude artifact viewer does): Touch and Demo work, and the page says plainly that Instrument mode is not available there.
 
 Headphones are best. Without them the game hears its own guide notes through the microphone; it measures that echo during the count-in and ignores it, but a loud speaker close to the microphone still makes pitch tracking harder.
@@ -95,20 +95,36 @@ npm run e2e        # end-to-end checks in headless Chromium (needs Playwright; t
 
 `npm run e2e` flies whole songs with a synthetic player fed in where the microphone would be: in tune, flat, sharp, an octave out, wrong notes, silent, late, in a noisy room, and with the game's own sound echoed back into the "microphone". It also clicks through the screens at phone, tablet and laptop sizes, plays by touch and keyboard, pauses and resumes, tries a missing and a refused microphone, runs a real `getUserMedia` stream from Chromium's fake capture device, adds tunes from MIDI files through the file picker and flies them, runs the two-file build inside a sandboxed frame, and flies at set distances from the note to see the engines answer (brightest and most sparks dead on, none when silent, held still while paused, fewer when the device asks for reduced motion).
 
+`npm run build` writes the game twice. `dist/pitch-pilot.html` is one self-contained file with the art inside it; it is committed, so the game can be opened straight from a checkout. `dist/artifact/` holds the same page as `index.html` with the sprite sheet beside it as `atlas.png`; it is what gets published, and it is not committed. After changing anything the build reads (`src/`, `assets/`, `tools/build.mjs`, the dependencies), build and commit `dist/pitch-pilot.html` along with the change: the workflow below fails if the committed file is not what the sources build.
+
+## Publishing
+
+`.github/workflows/pages.yml` runs on every push to `main`, on pull requests, and by hand from the Actions tab. It installs the dependencies, runs the unit tests, builds, and checks that the committed `dist/pitch-pilot.html` is up to date. The end-to-end checks are not part of it: they need a browser and run in real time.
+
+On `main` it then publishes the game to GitHub Pages, if Pages is turned on for the repository. While Pages is off, the run says "Not published" and ends green.
+
+To turn publishing on, choose **GitHub Actions** under **Settings → Pages → Build and deployment → Source**, then push to `main` or run the workflow by hand. Two things to know first:
+
+- On GitHub's free plan, Pages is only offered for public repositories. On a paid plan a private repository can have a site.
+- Either way the site itself is public: anyone with the address can open it.
+
+The address is `https://<owner>.github.io/pitch-pilot/`; the workflow run and the Pages settings show it. What is published is the two-file build, plus `pitch-pilot.html` (the single file) at the same address for anyone who wants to save the game and play it offline. The site is served over `https`, which is what phone browsers ask for before they offer the microphone.
+
 Source layout:
 
 - `src/pitch.js`, `src/tracker.js`, `src/scoring.js`, `src/songs.js`, `src/midi.js`, `src/fx.js` (engine level and sparks): the logic, free of browser APIs and covered by `tests/`.
 - `src/audio.js` (synth and scheduler), `src/mic.js` (microphone), `src/game.js` (one flight, from count-in to results).
 - `src/world.js`, `src/sprites.js`, `src/render.js`: scenery, sprites and drawing.
 - `src/main.js`, `src/styles.css`, `src/index.template.html`: screens and wiring.
-- `tools/build.mjs`: bundles everything into one HTML file. `tools/build-atlas.py`: rebuilds the sprite sheet from the source art (not needed for a normal build; the sheet is committed). `tools/signals.mjs` and `tools/midifile.mjs` make the synthetic sound and the MIDI files the tests use.
+- `tools/build.mjs`: bundles everything into one HTML file (and the two-file build for publishing). `tools/build-atlas.py`: rebuilds the sprite sheet from the source art (not needed for a normal build; the sheet is committed). `tools/signals.mjs` and `tools/midifile.mjs` make the synthetic sound and the MIDI files the tests use.
 
 ## Not tested, and known limits
 
 - **No real instrument and no real phone were involved.** Everything above was checked with synthetic sound in headless Chromium. How a real Otamatone's tone, a phone's microphone processing, iOS audio routing or Bluetooth latency behave is unknown until somebody plays it.
 - The Otamatone's exact range was not confirmed; the game does not depend on it because any octave counts.
 - MIDI import was checked with files written by the test tools (a tune among bass, chords and drums; upbeats; chords in the melody part), not against a collection of MIDI files from the wild. A file whose melody shares a part with its accompaniment will pick up accompaniment notes wherever the melody rests.
-- Best scores and settings are kept in the browser's local storage, per device.
+- Best scores and settings are kept in the browser's local storage, per device and per address: the published site and a copy opened from disk do not share them.
+- **The publishing steps of the workflow have not run.** GitHub Pages was off when the workflow was written, so the upload and the deployment are unproven until a first deployment goes through. What was checked instead: the workflow file passes `actionlint`, the step that asks whether Pages is on was run against a stand-in for GitHub's answer ("on", "on but deploying from a branch", "off", refused), and the site folder it puts together was served from a `/pitch-pilot/` sub-path and played in headless Chromium.
 
 ## Credits and licences
 

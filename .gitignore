@@ -1,3 +1,4 @@
 node_modules/
 .work/
 dist/artifact/
+_site/
