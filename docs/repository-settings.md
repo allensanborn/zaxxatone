@@ -75,7 +75,7 @@ On import GitHub adds a setting of its own to the pull request rule, switched on
 | Security-Policy | `SECURITY.md` | | 10 |
 | Signed-Releases | `.github/workflows/release.yml` attaches signed build provenance to each release. | A public repository (attestations), and a first release. Not scored while there is no release. | 10 |
 | Token-Permissions | Every workflow starts read-only and gives a job a write permission only where it is used. | | 10 |
-| Vulnerabilities | The Scorecard workflow asks the OSV database about the lockfile once a week and whenever it is started by hand, on a private repository too. Its first run, on 15 December 2026, found none. | Dependabot alerts on, to hear about new ones between runs. | 10 |
+| Vulnerabilities | The Scorecard workflow asks the OSV database about the lockfile once a week, when a branch protection rule changes and whenever it is started by hand, on a private repository too. Its first run, on 15 December 2026, found none. | Dependabot alerts on, to hear about new ones between runs. | 10 |
 
 Two of the checks cannot be satisfied by one person however the repository is set up (Code-Review and Contributors), and Maintained only needs time to pass.
 
