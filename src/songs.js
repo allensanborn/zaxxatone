@@ -10,7 +10,7 @@
 // bar that is short by the same amount.
 //
 // Every tune here is in the public domain. They were transcribed by hand for
-// this project; see README.md for how they were checked.
+// this project; see docs/songs.md for how they were checked.
 
 export const LEVELS = ['Easy', 'Medium', 'Hard'];
 

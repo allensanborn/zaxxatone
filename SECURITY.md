@@ -37,4 +37,4 @@ Disclosure is coordinated: please keep the details private until a fix is out or
 - Reading or changing the game's own stored data from another page at the same address. Browser storage belongs to the address, and on GitHub Pages every project of one owner shares an address; the game treats what it reads back as untrusted for that reason, and keeps nothing there that is worth stealing (options, best scores, and tunes the player added).
 - Vulnerabilities in GitHub, in a browser, or in a dependency that do not affect this project. Please report those to their own maintainers.
 
-How the page defends itself is described under "Security" in the [README](README.md#security).
+How the page defends itself is described in [Privacy and security](docs/privacy-and-security.md).

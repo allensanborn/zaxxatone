@@ -12,7 +12,7 @@ On GitHub's free plan several of the features below are only offered for public 
 
 **General**
 
-- Repository name: `zaxxatone`. Do this first: the reporting link in `SECURITY.md`, the commands in `README.md` and the published address all assume it.
+- Repository name: `zaxxatone`. Do this first: the reporting link in `SECURITY.md`, the commands in these pages and the published address all assume it.
 - Pull Requests: allow squash merging and rebase merging, not merge commits (the rulesets below ask for a linear history). Turn on "Always suggest updating pull request branches" and "Automatically delete head branches".
 - Releases: turn on **release immutability**, so that a published release and its tag can no longer be changed.
 

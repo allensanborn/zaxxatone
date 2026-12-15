@@ -8,7 +8,8 @@
 // hashes and allows nothing else: no other script or style runs, and the page may not fetch,
 // post a form or open a connection anywhere. The game is built to do none of that, and the
 // policy has the browser hold it (and anything injected into it) to that. What a policy
-// cannot do is stop a page from being sent to another address; see the README.
+// cannot do is stop a page from being sent to another address; see
+// docs/privacy-and-security.md.
 //
 //   node tools/build.mjs --embed   also builds dist/embed/: the site page WITHOUT a policy of
 //                                  its own, for a viewer that adds scripts of its own to the

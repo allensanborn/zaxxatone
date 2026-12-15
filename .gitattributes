@@ -3,3 +3,4 @@
 # line endings would build a page whose own script the browser refuses to run.
 * text=auto eol=lf
 *.png binary
+*.jpg binary
