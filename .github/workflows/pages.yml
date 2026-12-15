@@ -116,9 +116,10 @@ jobs:
           path: dist/site
 
   # The built game in a real browser: the screens at phone, tablet and laptop sizes, the
-  # content security policy, damaged MIDI files, and damaged or hostile stored data. The
-  # flights that play whole songs in real time are left to `npm run e2e` on a developer's
-  # machine: they take minutes and need steadier timing than a shared runner gives.
+  # content security policy, damaged MIDI files, damaged or hostile stored data, and the
+  # microphone opened under Safari's rule about a page's audio session. The flights that
+  # play whole songs in real time are left to `npm run e2e` on a developer's machine: they
+  # take minutes and need steadier timing than a shared runner gives.
   browser:
     name: Browser checks
     runs-on: ubuntu-24.04
