@@ -36,12 +36,8 @@ const css = await readFile(at('src/styles.css'), 'utf8');
 const template = await readFile(at('src/index.template.html'), 'utf8');
 const atlas = await readFile(at('assets/atlas.png'));
 
-// The hosted preview takes over the viewer's own row of buttons (they would sit on top of
-// the game), so it carries the viewer's Share button in its own header instead.
-const SHARE = '<claude-share style="margin-left:auto"></claude-share>';
-const page = (atlasUrl, viewer = '') =>
+const page = (atlasUrl) =>
   template
-    .replace('<!--__VIEWER__-->', () => viewer)
     .replace('/*__CSS__*/', () => css)
     .replace('__ATLAS__', () => atlasUrl)
     .replace('/*__JS__*/', () => js);
@@ -49,7 +45,7 @@ const page = (atlasUrl, viewer = '') =>
 await mkdir(at('dist/artifact'), { recursive: true });
 const single = page('data:image/png;base64,' + atlas.toString('base64'));
 await writeFile(at('dist/pitch-pilot.html'), single);
-await writeFile(at('dist/artifact/index.html'), page('atlas.png', SHARE));
+await writeFile(at('dist/artifact/index.html'), page('atlas.png'));
 await copyFile(at('assets/atlas.png'), at('dist/artifact/atlas.png'));
 
 const kb = (n) => (n / 1024).toFixed(0) + ' KB';
