@@ -12,7 +12,7 @@ The whole game is one HTML file, `zaxxatone.html`. It needs no server and no net
 ## Where it runs
 
 - **On a computer:** open the file in Chrome, Edge or Firefox and allow the microphone when asked. (Not checked in Safari, which may refuse the microphone to a page opened from disk.)
-- **On a phone or tablet:** browsers only give the microphone to pages served over `https`, so the game has to come from a web host: the published site, or any other static host, since the game is a single file. Touch and Demo modes work without that.
+- **On a phone or tablet:** browsers only give the microphone to pages served over `https`, so the game has to come from a web host: the published site, or any other static host, since the game is a single file. Touch and Demo modes work without that. Instrument mode in Safari on an iPhone or iPad is the least certain: see [Not tested, and known limits](limits.md).
 - **Inside a preview viewer that blocks the microphone** (the Claude artifact viewer does): Touch and Demo work, and the page says plainly that Instrument mode is not available there.
 
 Headphones are best. Without them the game hears its own guide notes through the microphone; it measures that echo during the count-in and ignores it, but a loud speaker close to the microphone still makes pitch tracking harder.

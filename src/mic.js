@@ -35,6 +35,28 @@ function explain(err) {
   return new MicError('failed', 'The microphone could not be started' + (err && err.message ? ` (${err.message}).` : '.'));
 }
 
+// The microphone as an instrument needs it: the browser's voice processing asked off, one channel.
+const CAREFUL = {
+  audio: {
+    echoCancellation: { ideal: false },
+    noiseSuppression: { ideal: false },
+    autoGainControl: { ideal: false },
+    channelCount: { ideal: 1 },
+  },
+};
+
+// Ask the browser for the microphone; a browser that will not take the careful settings is asked
+// again plainly. Throws the browser's own error.
+async function ask() {
+  const devices = navigator.mediaDevices;
+  try {
+    return await devices.getUserMedia(CAREFUL);
+  } catch (err) {
+    if (err && (err.name === 'OverconstrainedError' || err.name === 'TypeError')) return devices.getUserMedia({ audio: true });
+    throw err;
+  }
+}
+
 export class MicInput {
   constructor(audio) {
     this.audio = audio;
@@ -50,6 +72,7 @@ export class MicInput {
     this._lastT = -1;
     this._starting = null; // the start under way, if any
     this._gen = 0; // goes up with every stop(), so a start can tell it was overtaken
+    this._recordSession = false; // Safari's audio session was switched for recording, and is ours to switch back
   }
 
   static supported() {
@@ -91,34 +114,33 @@ export class MicInput {
     const ctx = paused && this.audio.ctx ? this.audio.ctx : await this.audio.unlock();
     const cancelled = () => new MicError('cancelled', 'The microphone was not needed any more.');
     if (gen !== this._gen) throw cancelled(); // stop() came first: do not even ask
+    // Safari has to be told that the page is going to record before it is asked for the
+    // microphone, not once it has answered: asked while the session still says 'playback', it
+    // refuses outright (see setAudioSession). stop() says 'playback' again.
+    this._recordSession = true;
+    setAudioSession('play-and-record');
     let stream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: { ideal: false },
-          noiseSuppression: { ideal: false },
-          autoGainControl: { ideal: false },
-          channelCount: { ideal: 1 },
-        },
-      });
-    } catch (err) {
-      if (err && (err.name === 'OverconstrainedError' || err.name === 'TypeError')) {
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        } catch (err2) {
-          throw explain(err2);
-        }
-      } else {
-        throw explain(err);
+      try {
+        stream = await ask();
+      } catch (err) {
+        // Refused for the session all the same: hand the choice of session back to Safari, which
+        // picks one that can record when a microphone opens, and ask once more. Not if stop()
+        // came in between, and not in a browser that has no session to hand back.
+        if (!(err && err.name === 'InvalidStateError') || gen !== this._gen || !setAudioSession('auto')) throw err;
+        stream = await ask();
       }
+    } catch (err) {
+      // Nothing was opened. Unless a later start has taken the session over, the page only plays.
+      if (gen === this._gen) this._playbackSession();
+      throw explain(err);
     }
     // stop() was called while the browser was still asking: the microphone is no longer
-    // wanted, so let go of it at once.
+    // wanted, so let go of it at once. (stop() has put the session back already.)
     if (gen !== this._gen) {
       for (const t of stream.getTracks()) t.stop();
       throw cancelled();
     }
-    setAudioSession('play-and-record');
     this.stream = stream;
     const track = stream.getAudioTracks()[0];
     if (track) {
@@ -197,8 +219,8 @@ export class MicInput {
     this._starting = null; // a start still under way finds itself overtaken and gives the device back
     if (this.stream) {
       for (const t of this.stream.getTracks()) t.stop();
-      if (!this.virtual) setAudioSession('playback');
     }
+    this._playbackSession(); // after the tracks: the microphone is given back first
     try {
       if (this.source && this._hp) this.source.disconnect(this._hp);
     } catch {
@@ -209,6 +231,13 @@ export class MicInput {
     this.analyser = null;
     this.open = false;
     this.lost = false;
+  }
+
+  // The page only plays again: say so to Safari, if it was told otherwise from here.
+  _playbackSession() {
+    if (!this._recordSession) return;
+    this._recordSession = false;
+    setAudioSession('playback');
   }
 
   // Facts for the diagnostics panel.

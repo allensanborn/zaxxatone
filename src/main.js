@@ -1,6 +1,6 @@
 // App shell: menu, options, HUD, pause, results, and the frame loop.
 
-import { AudioEngine } from './audio.js';
+import { AudioEngine, audioSessionType } from './audio.js';
 import { MicInput } from './mic.js';
 import { Game } from './game.js';
 import { Renderer } from './render.js';
@@ -693,6 +693,8 @@ function diagnostics() {
   } else {
     lines.push('audio: not started yet');
   }
+  const session = audioSessionType(); // Safari only
+  if (session) lines.push(`audio session: ${session}`);
   if (info.open) {
     lines.push(`microphone: ${info.label || 'unnamed'}${info.virtual ? ' (test input)' : ''}`);
     lines.push(`analysis window: ${info.window} samples`);
