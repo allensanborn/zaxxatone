@@ -44,7 +44,7 @@ npm test
 - [Development](docs/development.md): the commands, what the tests cover, the builds and the source layout.
 - [Publishing and releases](docs/publishing.md): the workflows, the published site, releases and how to check one.
 - [Repository settings](docs/repository-settings.md): the settings GitHub keeps outside the files, and the OpenSSF Scorecard check by check.
-- [Not tested, and known limits](docs/limits.md): what has not been tried yet, a real Otamatone and a real phone among them.
+- [Not tested, and known limits](docs/limits.md): what has been tried on real devices so far, and what has not.
 
 ## Credits and licence
 
