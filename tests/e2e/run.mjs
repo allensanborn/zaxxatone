@@ -6,7 +6,7 @@
 // as a phone speaker next to its microphone would give) and check the score.
 // The "flows" click through the screens: menu, touch play, keyboard, pause, a refused
 // microphone, a real getUserMedia stream (Chromium's fake capture device) and how long
-// the game holds on to it, the ship's engines at set distances from the note, damaged
+// the game holds on to it, Safari's rule about the audio session put in front of that stream, the ship's engines at set distances from the note, damaged
 // and hostile things in the browser's storage, damaged MIDI files through the file
 // picker, and the page's content security policy.
 //
@@ -60,7 +60,7 @@ async function open({ viewport = { width: 640, height: 400 }, launchArgs = [], p
   const browser = await chromium.launch({ args: [...BASE_ARGS, ...launchArgs] });
   const context = await browser.newContext({ viewport, deviceScaleFactor: 1, hasTouch: touch, permissions, reducedMotion });
   const page = await context.newPage();
-  if (init) await page.addInitScript(init);
+  for (const fn of [].concat(init || [])) await page.addInitScript(fn);
   const problems = [];
   page.on('console', (m) => {
     if (m.type() === 'error' || m.type() === 'warning') problems.push(`${m.type()}: ${m.text()}`);
@@ -1026,6 +1026,146 @@ async function flowRealStream() {
   return out;
 }
 
+// Safari keeps an audio session for the page (navigator.audioSession) and has a rule about it
+// that no other browser has: a page whose session type is anything but 'auto' or
+// 'play-and-record' is refused the microphone outright, with "AudioSession category is not
+// compatible with audio capture" (WebKit, MediaDevices::getUserMedia). The game says 'playback'
+// when it first makes sound, so it has to say 'play-and-record' before it asks. Chromium has no
+// such session: this gives it one, with Safari's rule in front of the real microphone request.
+// It stands in for the rule as WebKit's source has it, not for Safari.
+function actLikeSafari() {
+  const md = navigator.mediaDevices;
+  if (!md || !md.getUserMedia) return;
+  const TYPES = ['auto', 'playback', 'transient', 'transient-solo', 'ambient', 'play-and-record'];
+  let type = 'auto';
+  window.__session = { types: [], askedAs: [] };
+  Object.defineProperty(navigator, 'audioSession', {
+    configurable: true,
+    value: {
+      get type() {
+        return type;
+      },
+      set type(v) {
+        if (!TYPES.includes(v)) return;
+        type = v;
+        window.__session.types.push(v);
+      },
+    },
+  });
+  const real = md.getUserMedia.bind(md);
+  md.getUserMedia = (constraints) => {
+    window.__session.askedAs.push(type);
+    if (type !== 'auto' && type !== 'play-and-record') {
+      return Promise.reject(new DOMException('AudioSession category is not compatible with audio capture.', 'InvalidStateError'));
+    }
+    return real(constraints);
+  };
+}
+const sessionOf = (page) => page.evaluate(() => ({ type: navigator.audioSession.type, types: window.__session.types.join(' > '), askedAs: window.__session.askedAs.join(', ') }));
+
+async function flowSafariSession() {
+  const sr = 48000;
+  const tone = renderTone({ sampleRate: sr, seconds: 4, kind: 'otama', freq: midiToFreq(64), amp: 0.25, noise: 0.002, startPhase: 0 });
+  const wav = path.join(work, 'safari-e4.wav');
+  fs.writeFileSync(wav, encodeWav(tone, sr));
+  const fake = ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-audio-capture=${wav}`];
+  const out = [];
+  let s = await open({ viewport: { width: 390, height: 844 }, touch: true, permissions: ['microphone'], launchArgs: fake, init: [watchStreams, actLikeSafari] });
+  try {
+    const { page } = s;
+    const atStart = await sessionOf(page);
+    out.push(['safari: nothing is said about the session before there is any sound', atStart.type === 'auto' && atStart.types === '', JSON.stringify(atStart)]);
+
+    // the sound check: the first sound and the microphone in one tap, as on a phone
+    await page.click('#modes button[data-mode="mic"]');
+    await page.click('#btnCheck');
+    await page.waitForFunction(() => !document.querySelector('#check').hidden || !document.querySelector('#problem').hidden, null, { timeout: 15000 });
+    // give the check time to hear the note; a refusal is on the screen already
+    await page.waitForFunction(() => !document.querySelector('#problem').hidden || /^E/.test(document.querySelector('#checkNote').innerText.trim()), null, { timeout: 15000 }).catch(() => {});
+    const c = await page.evaluate(() => ({
+      check: !document.querySelector('#check').hidden,
+      problem: document.querySelector('#problem').hidden ? '' : document.querySelector('#problemText').innerText,
+      note: document.querySelector('#checkNote').innerText,
+      diag: document.querySelector('#diag').innerText,
+      open: window.__zx.mic.open,
+    }));
+    const inCheck = await sessionOf(page);
+    if (wantShots) await page.screenshot({ path: path.join(work, 'shots', 'safari-sound-check.png') });
+    out.push(['safari: the sound check opens instead of saying the microphone could not be started', c.check && !c.problem && c.open, c.problem || `check ${c.check}, open ${c.open}`]);
+    if (!c.check) return out; // refused: what it said is in the note above, and there is nothing further to click
+    out.push(['safari: the microphone was asked for under a session that can record', inCheck.askedAs === 'play-and-record', JSON.stringify(inCheck)]);
+    out.push(['safari: the session said playback for the sound first, then play-and-record', inCheck.types === 'playback > play-and-record', inCheck.types]);
+    out.push(['safari: the microphone is heard through it (the check names the note, E)', /^E/.test(c.note.trim()), c.note]);
+    out.push(['safari: the details name the session', /audio session: play-and-record/.test(c.diag), c.diag.replace(/\n/g, ' / ')]);
+    await page.click('#btnCheckDone');
+    const afterCheck = await sessionOf(page);
+    const heldAfterCheck = await held(page);
+    out.push(['safari: closing the sound check lets the microphone go and says playback again', afterCheck.type === 'playback' && !heldAfterCheck.open && heldAfterCheck.live === 0, `${JSON.stringify(afterCheck)} ${JSON.stringify(heldAfterCheck)}`]);
+
+    // a flight with the instrument
+    await page.click('button.song[data-id="warm-up"]');
+    await page.waitForFunction(() => !document.querySelector('#problem').hidden || ['countin', 'playing'].includes(window.__zx.game.state), null, { timeout: 15000 });
+    const f = await page.evaluate(() => ({
+      state: window.__zx.game.state,
+      mode: window.__zx.game.mode,
+      open: window.__zx.mic.open,
+      problem: document.querySelector('#problem').hidden ? '' : document.querySelector('#problemText').innerText,
+    }));
+    const inFlight = await sessionOf(page);
+    out.push(['safari: a song starts with the instrument', ['countin', 'playing'].includes(f.state) && f.mode === 'mic' && f.open && !f.problem, f.problem || JSON.stringify(f)]);
+    out.push(['safari: asked under play-and-record again, and recording while it flies', inFlight.askedAs === 'play-and-record, play-and-record' && inFlight.type === 'play-and-record', JSON.stringify(inFlight)]);
+    await page.waitForFunction(() => window.__zx.game.state === 'playing', null, { timeout: 20000 });
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => window.__zx.game.state === 'paused');
+    const paused = await sessionOf(page);
+    out.push(['safari: a pause keeps the microphone and its session', paused.type === 'play-and-record' && (await held(page)).live === 1, JSON.stringify(paused)]);
+    await page.click('#btnQuit');
+    const left = await sessionOf(page);
+    const heldLeft = await held(page);
+    out.push(['safari: back at the song list the microphone is let go and the session says playback', left.type === 'playback' && !heldLeft.open && heldLeft.live === 0, `${JSON.stringify(left)} ${JSON.stringify(heldLeft)}`]);
+    out.push(['safari: the session was only ever switched in that order', left.types === 'playback > play-and-record > playback > play-and-record > playback', left.types]);
+    out.push(['safari: no console errors', s.problems.length === 0, s.problems.join(' | ')]);
+  } finally {
+    await s.browser.close();
+  }
+
+  // Refused by the player, in the same Safari: the session goes back to playback and touch still plays.
+  const sayNo = () => {
+    const md = navigator.mediaDevices;
+    const safari = md.getUserMedia; // Safari's rule first, then the refusal
+    md.getUserMedia = (constraints) =>
+      safari(constraints).then((stream) => {
+        for (const t of stream.getTracks()) t.stop();
+        throw new DOMException('Permission denied', 'NotAllowedError');
+      });
+  };
+  s = await open({ viewport: { width: 390, height: 844 }, touch: true, permissions: ['microphone'], launchArgs: fake, init: [actLikeSafari, sayNo] });
+  try {
+    const { page } = s;
+    await page.click('#modes button[data-mode="mic"]');
+    await page.click('button.song[data-id="warm-up"]');
+    await page.waitForFunction(() => !document.querySelector('#problem').hidden || window.__zx.game.state !== 'idle', null, { timeout: 15000 });
+    const p = await page.evaluate(() => ({
+      shown: !document.querySelector('#problem').hidden,
+      text: document.querySelector('#problemText').innerText,
+      state: window.__zx.game.state,
+    }));
+    const refused = await sessionOf(page);
+    out.push(['safari, refused: the player is told that access was refused', p.shown && p.state === 'idle' && /access was refused/.test(p.text), p.text]);
+    out.push(['safari, refused: it was asked under play-and-record, and the session is back to playback', refused.askedAs === 'play-and-record' && refused.type === 'playback', JSON.stringify(refused)]);
+    await page.click('#problemTouch');
+    await page.waitForFunction(() => ['countin', 'playing'].includes(window.__zx.game.state), null, { timeout: 8000 });
+    const st = await state(page);
+    const inTouch = await sessionOf(page);
+    out.push(['safari, refused: the song starts in touch mode, under playback', st.mode === 'touch' && inTouch.type === 'playback', `${st.mode} ${JSON.stringify(inTouch)}`]);
+    const errs = s.problems.filter((x) => !/Permission|NotAllowed/i.test(x));
+    out.push(['safari, refused: no console errors', errs.length === 0, errs.join(' | ')]);
+  } finally {
+    await s.browser.close();
+  }
+  return out;
+}
+
 // Pausing a flight that is flown with the microphone: the song waits and goes on from the
 // beat it stopped at, however the microphone was let go and opened again in between; a pause
 // that lasts does not keep the microphone; and a page out of sight neither listens nor flies.
@@ -1841,6 +1981,7 @@ const FLOWS = [
   ['listen', flowDemo],
   ['mic-refused', flowMicRefused],
   ['real-stream', flowRealStream],
+  ['safari-session', flowSafariSession],
   ['mic-pause', flowMicPause],
 ];
 

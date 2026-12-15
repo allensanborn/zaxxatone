@@ -9,13 +9,37 @@ import { midiToFreq } from './pitch.js';
 
 const AC = typeof window !== 'undefined' ? window.AudioContext || window.webkitAudioContext : null;
 
-// iOS: tell the system what kind of audio this is, where the API exists.
-// 'playback' keeps sound on when the ring/silent switch is off.
+// Safari lets a page say what kind of sound it makes (navigator.audioSession.type). The game
+// says one of two things:
+//
+//   'playback'         while it only plays. On an iPhone this keeps the sound on when the
+//                      ring/silent switch is set to silent.
+//   'play-and-record'  while it wants the microphone. This has to be said BEFORE the microphone
+//                      is asked for: a page whose session says 'playback' is refused the
+//                      microphone outright, with "AudioSession category is not compatible with
+//                      audio capture" (WebKit, MediaDevices::getUserMedia). src/mic.js does the
+//                      switching and puts 'playback' back.
+//
+// Returns whether the browser has such a session and took the value. In every other browser
+// there is nothing to do and the answer is false.
 export function setAudioSession(type) {
   try {
-    if (typeof navigator !== 'undefined' && navigator.audioSession) navigator.audioSession.type = type;
+    const session = typeof navigator !== 'undefined' ? navigator.audioSession : null;
+    if (!session) return false;
+    session.type = type;
+    return session.type === type;
   } catch {
-    /* not supported: nothing to do */
+    return false;
+  }
+}
+
+// What the session says now, for the diagnostics panel; '' where the browser has none.
+export function audioSessionType() {
+  try {
+    const session = typeof navigator !== 'undefined' ? navigator.audioSession : null;
+    return session && typeof session.type === 'string' ? session.type : '';
+  } catch {
+    return '';
   }
 }
 

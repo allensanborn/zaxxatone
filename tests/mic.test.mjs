@@ -1,11 +1,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MicInput, MicError } from '../src/mic.js';
+import { setAudioSession } from '../src/audio.js';
 
 // A stand-in for the browser: a sound system that is either running or paused, and a
 // microphone that hands out a stream when the test says the browser has answered. Each
 // stream's track knows whether it has been stopped, which is what "let go" means.
-function world({ sound = 'running', noSoundYet = false } = {}) {
+//
+// safari: the browser also has Safari's audio session (navigator.audioSession), and keeps
+// Safari's rule about it, as WebKit's MediaDevices::getUserMedia has it: a page whose session
+// type is anything but 'auto' or 'play-and-record' is refused the microphone outright. The
+// sound engine sets 'playback' when it first makes sound, so that is where the page stands
+// when the microphone is asked for. ignores: types this Safari will not take (it leaves the
+// type as it was, as a browser does with a value it does not know).
+const SESSION_TYPES = ['auto', 'playback', 'transient', 'transient-solo', 'ambient', 'play-and-record'];
+const SAFARI_REFUSAL = 'AudioSession category is not compatible with audio capture.';
+function world({ sound = 'running', noSoundYet = false, safari = false, ignores = [] } = {}) {
   const node = () => ({ connect: (to) => to, disconnect() {}, frequency: { value: 0 } });
   const ctx = {
     state: sound,
@@ -14,11 +24,26 @@ function world({ sound = 'running', noSoundYet = false } = {}) {
     createMediaStreamSource: node,
     createAnalyser: () => ({ ...node(), fftSize: 0, getFloatTimeDomainData: (buf) => buf.fill(0) }),
   };
+  let type = 'auto';
+  const types = []; // every session type the page set, in order
+  const session = safari
+    ? {
+        get type() {
+          return type;
+        },
+        set type(v) {
+          if (!SESSION_TYPES.includes(v) || ignores.includes(v)) return;
+          type = v;
+          types.push(v);
+        },
+      }
+    : undefined;
   const audio = {
     ctx: noSoundYet ? null : ctx,
     unlocked: 0,
     async unlock() {
       this.unlocked++;
+      if (!this.ctx) setAudioSession('playback'); // as the game's sound engine does when it first makes sound
       this.ctx = ctx;
       ctx.state = 'running';
       return ctx;
@@ -27,17 +52,26 @@ function world({ sound = 'running', noSoundYet = false } = {}) {
   const waiting = []; // questions the browser has been asked and not yet answered
   const streams = [];
   const asked = [];
+  const askedAs = []; // the session type each question was asked under
   Object.defineProperty(globalThis, 'navigator', {
     configurable: true,
     value: {
+      ...(session ? { audioSession: session } : {}),
       mediaDevices: {
         getUserMedia: (constraints) => {
           asked.push(constraints);
+          if (session) {
+            askedAs.push(type);
+            if (type !== 'auto' && type !== 'play-and-record') {
+              return Promise.reject(Object.assign(new Error(SAFARI_REFUSAL), { name: 'InvalidStateError' }));
+            }
+          }
           return new Promise((resolve, reject) => waiting.push({ resolve, reject }));
         },
       },
     },
   });
+  if (session && !noSoundYet) session.type = 'playback'; // the page has made sound already
   const grant = () => {
     const track = {
       readyState: 'live',
@@ -56,7 +90,7 @@ function world({ sound = 'running', noSoundYet = false } = {}) {
   };
   const refuse = (name) => waiting.shift().reject(Object.assign(new Error(name), { name }));
   const live = () => streams.filter((s) => s.track.readyState === 'live').length;
-  return { mic: new MicInput(audio), audio, ctx, asked, waiting, streams, grant, refuse, live };
+  return { mic: new MicInput(audio), audio, ctx, asked, askedAs, waiting, streams, grant, refuse, live, session, types };
 }
 const turn = () => new Promise((r) => setImmediate(r)); // let everything that is ready to run, run
 
@@ -214,4 +248,157 @@ test('microphone: without a microphone interface the start says why and asks for
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} });
   await assert.rejects(w.mic.start(), (err) => err instanceof MicError && err.code === 'unsupported');
   assert.equal(w.asked.length, 0);
+});
+
+// ---- Safari's audio session -------------------------------------------------------------
+//
+// Found on a real iPhone: the game told Safari "playback" when it first made sound and only
+// said "play and record" once the microphone had been granted. Safari refuses the request
+// before that point, so the microphone could never be opened there.
+
+test('microphone, Safari: the session says play-and-record before the browser is asked, and playback again once the microphone is let go', async () => {
+  const w = world({ safari: true });
+  assert.equal(w.session.type, 'playback', 'the page has made sound: its session says playback');
+  const p = w.mic.start();
+  await turn();
+  assert.deepEqual(w.askedAs, ['play-and-record'], 'the question is asked under a session that allows recording');
+  assert.equal(w.waiting.length, 1, 'so Safari takes the question instead of refusing it');
+  w.grant();
+  await p;
+  assert.equal(w.mic.open, true);
+  assert.equal(w.session.type, 'play-and-record', 'and stays that way while the microphone is open');
+  w.mic.stop();
+  assert.equal(w.live(), 0);
+  assert.equal(w.session.type, 'playback', 'let go: back to playback');
+  assert.deepEqual(w.types, ['playback', 'play-and-record', 'playback']);
+});
+
+test('microphone, Safari: the very first sound and the microphone in one go ends up in the same order', async () => {
+  const w = world({ safari: true, noSoundYet: true });
+  assert.equal(w.session.type, 'auto');
+  const p = w.mic.start();
+  await turn();
+  assert.deepEqual(w.askedAs, ['play-and-record']);
+  w.grant();
+  await p;
+  assert.equal(w.mic.open, true);
+  assert.deepEqual(w.types, ['playback', 'play-and-record'], 'the sound engine first, then the microphone');
+});
+
+test('microphone, Safari: opened for a paused flight, the session is switched and the sound still is not started', async () => {
+  const w = world({ safari: true, sound: 'suspended' });
+  const p = w.mic.start({ paused: true });
+  await turn();
+  assert.deepEqual(w.askedAs, ['play-and-record']);
+  w.grant();
+  await p;
+  assert.equal(w.mic.open, true);
+  assert.equal(w.audio.unlocked, 0);
+  assert.equal(w.ctx.state, 'suspended');
+});
+
+test('microphone, Safari: a refusal puts the session back to playback, and the next try asks properly again', async () => {
+  const w = world({ safari: true });
+  const p = w.mic.start();
+  await turn();
+  w.refuse('NotAllowedError');
+  await assert.rejects(p, (err) => err instanceof MicError && err.code === 'denied');
+  assert.equal(w.session.type, 'playback', 'no microphone: the game goes on as a page that only plays');
+  const again = w.mic.start();
+  await turn();
+  assert.deepEqual(w.askedAs, ['play-and-record', 'play-and-record']);
+  w.grant();
+  await again;
+  assert.equal(w.mic.open, true);
+  assert.equal(w.session.type, 'play-and-record');
+});
+
+test('microphone, Safari: the plain second question, for a browser that will not take the careful settings, is asked under the same session', async () => {
+  const w = world({ safari: true });
+  const p = w.mic.start();
+  await turn();
+  w.refuse('OverconstrainedError');
+  await turn();
+  assert.deepEqual(w.askedAs, ['play-and-record', 'play-and-record']);
+  assert.deepEqual(w.asked[1], { audio: true });
+  w.grant();
+  await p;
+  assert.equal(w.mic.open, true);
+});
+
+test('microphone, Safari: stopped while the browser is still asking, the session goes back at once and the late answer leaves it alone', async () => {
+  const w = world({ safari: true });
+  const p = w.mic.start();
+  await turn();
+  assert.equal(w.session.type, 'play-and-record');
+  w.mic.stop();
+  assert.equal(w.session.type, 'playback');
+  const stream = w.grant();
+  await assert.rejects(p, (err) => err.code === 'cancelled');
+  assert.equal(stream.track.readyState, 'ended');
+  assert.equal(w.session.type, 'playback');
+  assert.deepEqual(w.types, ['playback', 'play-and-record', 'playback']);
+});
+
+test('microphone, Safari: an overtaken start, however it ends, does not take the session away from the start that followed it', async () => {
+  for (const late of ['granted', 'refused']) {
+    const w = world({ safari: true });
+    const first = w.mic.start();
+    await turn();
+    w.mic.stop();
+    const second = w.mic.start();
+    await turn();
+    assert.equal(w.session.type, 'play-and-record', late);
+    if (late === 'granted') w.grant();
+    else w.refuse('NotAllowedError'); // the answer to the first question arrives late
+    await assert.rejects(first);
+    assert.equal(w.session.type, 'play-and-record', `${late}: the second start still has a session that can record`);
+    w.grant();
+    await second;
+    assert.equal(w.mic.open, true, late);
+    assert.equal(w.live(), 1, late);
+    assert.equal(w.session.type, 'play-and-record', late);
+    w.mic.stop();
+    assert.equal(w.session.type, 'playback', late);
+  }
+});
+
+test('microphone, Safari: still refused for the session, the choice is handed back to Safari and it is asked once more', async () => {
+  const w = world({ safari: true, ignores: ['play-and-record'] }); // a Safari that keeps "playback" whatever it is told
+  const p = w.mic.start();
+  await turn();
+  assert.deepEqual(w.askedAs, ['playback', 'auto'], 'refused under playback, asked again under auto');
+  w.grant();
+  await p;
+  assert.equal(w.mic.open, true);
+  w.mic.stop();
+  assert.equal(w.session.type, 'playback');
+});
+
+test('microphone, Safari: refused for the session both times, it says what Safari said and asks no more', async () => {
+  const w = world({ safari: true, ignores: ['play-and-record', 'auto'] });
+  const p = w.mic.start();
+  await assert.rejects(p, (err) => err instanceof MicError && err.code === 'failed' && err.message.includes(SAFARI_REFUSAL));
+  assert.equal(w.asked.length, 1, 'with no other session to offer, the same question is not asked twice');
+  assert.equal(w.mic.open, false);
+  assert.equal(w.session.type, 'playback');
+});
+
+test('microphone, Safari: a stand-in input leaves the session alone', async () => {
+  const w = world({ safari: true });
+  const node = { connect: (to) => to, disconnect() {} };
+  w.mic.attachNode(node);
+  assert.equal(w.mic.open && w.mic.virtual, true);
+  w.mic.stop();
+  assert.deepEqual(w.types, ['playback'], 'nothing was recorded from a microphone, so nothing was switched');
+  assert.equal(w.asked.length, 0);
+});
+
+test('microphone: a browser without an audio session is asked exactly as before', async () => {
+  const w = world();
+  const p = w.mic.start();
+  await turn();
+  w.refuse('InvalidStateError'); // whatever this was, there is no session to change: it is not asked again
+  await assert.rejects(p, (err) => err instanceof MicError && err.code === 'failed');
+  assert.equal(w.asked.length, 1);
 });
