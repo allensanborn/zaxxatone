@@ -5,32 +5,36 @@ import { MicInput } from './mic.js';
 import { Game } from './game.js';
 import { Renderer } from './render.js';
 import { SpriteSet, loadImage } from './sprites.js';
-import { builtInSongs, LEVELS, songFromNotes } from './songs.js';
+import { builtInSongs, LEVELS } from './songs.js';
 import { parseMidi, midiParts, bestPart, melodyFromPart } from './midi.js';
 import { TOLERANCES, ST_NONE } from './scoring.js';
 import { midiToName } from './pitch.js';
+import { STORE_KEY, OLD_STORE_KEYS, MAX_OWN, cleanStore, cleanTitle, tuneToStored, storedToSong } from './store.js';
 
 const $ = (sel) => document.querySelector(sel);
-const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 // ---- saved state -------------------------------------------------------------
 
-const KEY = 'pitch-pilot:v1';
-function loadStore() {
+// Kept in the browser: the options, the best score per song, and the tunes added from MIDI
+// files. Nothing read back is taken on trust: it all goes through cleanStore() (src/store.js).
+function readStore() {
   try {
-    const raw = window.localStorage.getItem(KEY);
-    const data = raw ? JSON.parse(raw) : null;
-    return data && typeof data === 'object' ? data : {};
+    for (const key of [STORE_KEY, ...OLD_STORE_KEYS]) {
+      const text = window.localStorage.getItem(key);
+      if (text !== null) return { data: JSON.parse(text), carriedOver: key !== STORE_KEY };
+    }
   } catch {
-    return {}; // storage blocked: play without saving
+    /* storage blocked, or what is there is not JSON: start afresh */
   }
+  return { data: null, carriedOver: false };
 }
 function saveStore() {
   try {
-    window.localStorage.setItem(KEY, JSON.stringify(store));
+    window.localStorage.setItem(STORE_KEY, JSON.stringify(store));
     return true;
   } catch {
-    return false; // storage blocked
+    return false; // storage blocked or full: play without saving
   }
 }
 
@@ -52,33 +56,23 @@ function micBlockedByPolicy() {
 }
 const micLikely = MicInput.supported() && !micBlockedByPolicy();
 
-const store = loadStore();
-const settings = Object.assign(
-  { mode: micLikely ? 'mic' : 'touch', speed: 1, tol: 'normal', guide: 'ping', guideVol: 0.7, metronome: false, anchor: 'centre', offsetMs: 0 },
-  store.settings || {},
-);
-if (!['mic', 'touch', 'listen'].includes(settings.mode)) settings.mode = 'touch';
+const kept = readStore();
+const store = cleanStore(kept.data, { mode: micLikely ? 'mic' : 'touch' });
+const settings = store.settings;
 if (settings.mode === 'mic' && !micLikely) settings.mode = 'touch';
-store.settings = settings;
-store.best = store.best || {};
 
 const songs = builtInSongs().slice();
-store.custom = Array.isArray(store.custom) ? store.custom : [];
-for (const c of store.custom) {
+// A stored tune that cannot be built into a song is dropped, not carried along unseen.
+store.custom = store.custom.filter((c) => {
   try {
-    songs.push(customSong(c));
+    songs.push(storedToSong(c));
+    return true;
   } catch {
-    /* a damaged entry: leave it out */
+    return false;
   }
-}
+});
+if (kept.carriedOver) saveStore(); // found under the game's earlier name: keep it under this one
 
-// An imported tune as stored: { id, title, bpm, beatsPerBar, pickup, n: [[midi, beat, dur], ...] }
-function customSong(c) {
-  return songFromNotes(
-    { id: c.id, title: c.title, by: 'Imported from a MIDI file', level: 3, bpm: c.bpm, beatsPerBar: c.beatsPerBar, pickup: c.pickup },
-    c.n.map(([midi, beat, dur]) => ({ midi, beat, dur })),
-  );
-}
 const audio = new AudioEngine();
 const mic = new MicInput(audio);
 const game = new Game(audio, mic);
@@ -105,7 +99,22 @@ function fmtTime(sec) {
 }
 
 function stars(n) {
-  return '★'.repeat(n) + '☆'.repeat(3 - n);
+  const k = Math.max(0, Math.min(3, Math.round(Number(n)) || 0));
+  return '★'.repeat(k) + '☆'.repeat(3 - k);
+}
+
+// The microphone is held only while something listens to it: a flight with the instrument
+// (and a short while on its results or on a pause, in case it is flown again or goes on)
+// and the sound check. Everywhere else it is let go, so the browser's recording mark goes out.
+const MIC_IDLE_MS = 20000;
+let micIdleTimer = 0;
+function releaseMic() {
+  clearTimeout(micIdleTimer);
+  if (!mic.virtual) mic.stop(); // a test's stand-in input stays attached
+}
+function releaseMicSoon() {
+  clearTimeout(micIdleTimer);
+  micIdleTimer = setTimeout(releaseMic, MIC_IDLE_MS);
 }
 
 let toastTimer = 0;
@@ -232,8 +241,9 @@ function renderMenu() {
 
 function showMenu() {
   game.stop();
+  releaseMic();
   keepAwake(false);
-  clearInterval(resumeTimer);
+  stopCountdown();
   screen = 'menu';
   current = null;
   $('#menu').hidden = false;
@@ -246,6 +256,9 @@ function showMenu() {
 
 function hideSheets() {
   for (const el of document.querySelectorAll('.sheet')) el.hidden = true;
+  // The sound check is over, however it was left (its own button, or another sheet opening
+  // over it): nothing listens any more. A flight being started has its own say (startSong).
+  if (checking && screen === 'menu') releaseMic();
   checking = false;
 }
 
@@ -267,14 +280,22 @@ async function startSong(song, modeOverride) {
     showProblem('No sound', err.message, song);
     return;
   }
-  if (mode === 'mic' && !game.inject) {
+  clearTimeout(micIdleTimer);
+  if (mode !== 'mic') {
+    releaseMic();
+  } else if (!game.inject) {
     try {
       await mic.start();
     } catch (err) {
-      showProblem('Microphone', err.message || 'The microphone could not be started.', song, true);
+      if (err.code !== 'cancelled') showProblem('Microphone', err.message || 'The microphone could not be started.', song, true);
       return;
     }
   }
+  if (document.hidden) {
+    releaseMic(); // the page went out of sight while all that was being got ready: start nothing in it
+    return;
+  }
+  stopCountdown();
   current = song;
   screen = 'game';
   $('#menu').hidden = true;
@@ -324,6 +345,7 @@ game.onEvent = (type, data) => {
       $('#pauseWhy').textContent = '';
     }
     showSheet('#pause');
+    if (game.mode === 'mic') releaseMicSoon(); // a long pause does not keep the microphone; resuming opens it again
   } else if (type === 'echo') {
     if (data.switchedGuide) toast('The guide sound is reaching the microphone, so it is using short pings for this run. Sustained guide needs headphones.', 6000);
     else if (data.state === 'echo' && !toldEcho) {
@@ -333,19 +355,37 @@ game.onEvent = (type, data) => {
   } else if (type === 'done') {
     doneAt = performance.now();
     keepAwake(false);
+    if (data.mode === 'mic') releaseMicSoon();
     showResults(data);
   }
 };
 
+// Between the tap on Resume and the flight going on: the microphone is opened again if it
+// was let go, and the player is counted back in. The sound stays paused all the while, and
+// with it the song, so the tune goes on from the very beat it stopped at.
+let resuming = false;
+function stopCountdown() {
+  clearInterval(resumeTimer);
+  if (resuming) $('#pill').hidden = true;
+  resuming = false;
+}
+
 async function resumeWithCountdown() {
+  if (game.state !== 'paused') return;
   hideSheets();
-  if (game.mode === 'mic' && mic.lost && !game.inject) {
+  clearTimeout(micIdleTimer); // the flight is going on: the microphone stays
+  clearInterval(resumeTimer);
+  resuming = true;
+  if (game.mode === 'mic' && (mic.lost || !mic.open) && !game.inject) {
     try {
-      await mic.start();
+      await mic.start({ paused: true });
     } catch (err) {
-      showProblem('Microphone', err.message, current, true);
+      stopCountdown();
+      if (err.code === 'cancelled') showSheet('#pause');
+      else showProblem('Microphone', err.message, current, true);
       return;
     }
+    if (!resuming) return; // called off while the browser was asking (the page was hidden, or left)
   }
   const pill = $('#pill');
   let n = 3;
@@ -357,8 +397,8 @@ async function resumeWithCountdown() {
     if (n > 0) {
       pill.textContent = `Resuming in ${n}`;
     } else {
-      clearInterval(resumeTimer);
-      pill.hidden = true;
+      stopCountdown();
+      hudCache.pill = ''; // so a count-in that goes on shows its own line again
       game.resume();
     }
   }, 600);
@@ -413,14 +453,32 @@ function showResults(r) {
   // Height: where it sat, above the line for sharp and below it for flat.
   const bpr = song.beatsPerBar * (song.totalBeats / song.beatsPerBar > 8 ? 8 : 4);
   const shift = song.pickup > 0 ? song.beatsPerBar - song.pickup : 0;
-  const rows = [];
-  let row = '';
+  // Built as elements rather than markup: the page's content policy allows no style attributes.
+  const strip = document.createElement('div');
+  strip.className = 'strip';
+  strip.setAttribute('role', 'img');
+  strip.setAttribute('aria-label', 'Each note of the song, coloured by how in tune it was');
+  let row = null;
   let rowIdx = 0;
   let pos = 0; // beats filled in the current row
-  const pad = (beats) => (beats > 1e-6 ? `<span class="gap" style="flex-grow:${beats.toFixed(3)}"></span>` : '');
+  const cell = (tag, cls, beats) => {
+    if (!row) {
+      row = document.createElement('div');
+      row.className = 'row';
+    }
+    const el = document.createElement(tag);
+    el.className = cls;
+    el.style.flexGrow = beats.toFixed(3);
+    row.appendChild(el);
+    return el;
+  };
+  const pad = (beats) => {
+    if (beats > 1e-6) cell('span', 'gap', beats);
+  };
   const closeRow = () => {
-    rows.push(`<div class="row">${row}${pad(bpr - pos)}</div>`);
-    row = '';
+    pad(bpr - pos);
+    if (row) strip.appendChild(row);
+    row = null;
     pos = 0;
     rowIdx++;
   };
@@ -443,16 +501,17 @@ function showResults(r) {
         closeRow();
         continue;
       }
-      row += pad(at - pos);
+      pad(at - pos);
       const part = Math.min(left, bpr - at);
-      row += `<i class="${cls}" style="flex-grow:${part.toFixed(3)};transform:translateY(${dy}px)" title="${esc(label)}"></i>`;
+      const bar = cell('i', cls, part);
+      bar.style.transform = `translateY(${dy}px)`;
+      bar.title = label;
       pos = at + part;
       start += part;
       left -= part;
     }
   });
   if (row) closeRow();
-  const cells = rows.join('');
 
   $('#resultsTitle').textContent = song.title;
   el.innerHTML = `
@@ -464,8 +523,9 @@ function showResults(r) {
       <div><dt>Speed</dt><dd>${Math.round(settings.speed * 100)}%</dd></div>
     </dl>
     </div><div class="rcol"><p class="tend">${esc(tendency)}</p>
-    <div class="strip" role="img" aria-label="Each note of the song, coloured by how in tune it was">${cells}</div>
+    <div class="strip"></div>
     <p class="key"><i class="hit"></i> in tune <i class="part"></i> partly <i class="miss"></i> missed <span>above the line: sharp · below: flat</span></p></div>`;
+  el.querySelector('.strip').replaceWith(strip);
   $('#btnAgain').textContent = 'Play again';
   $('#btnAgain').onclick = () => startSong(song);
   const slower = $('#btnSlower');
@@ -481,7 +541,6 @@ function showResults(r) {
 
 // ---- adding a tune from a MIDI file -------------------------------------------------
 
-const MAX_OWN = 30;
 let pending = null; // { parsed, parts, tune } while the import sheet is open
 
 async function onMidiFile(file) {
@@ -491,12 +550,7 @@ async function onMidiFile(file) {
     const parts = midiParts(parsed);
     if (!parts.length) throw Object.assign(new Error('No notes were found in that file.'), { midi: true });
     pending = { parsed, parts, tune: null };
-    const name = file.name
-      .replace(/\.(mid|midi|kar)$/i, '')
-      .replace(/[_-]+/g, ' ')
-      .trim()
-      .slice(0, 60);
-    $('#importName').value = name || 'My tune';
+    $('#importName').value = cleanTitle(file.name.replace(/\.(mid|midi|kar)$/i, '').replace(/[_-]+/g, ' '));
     const sel = $('#importPart');
     sel.innerHTML = parts.map((p, i) => `<option value="${i}">${esc(p.label)} (${p.count} notes, ${esc(midiToName(p.lo))}–${esc(midiToName(p.hi))})</option>`).join('');
     sel.value = String(bestPart(parts));
@@ -545,15 +599,17 @@ function addImported() {
     toast(`There is room for ${MAX_OWN} of your own songs. Remove one first.`);
     return;
   }
-  const entry = {
-    id: `my-${Date.now().toString(36)}`,
-    title: $('#importName').value.trim().slice(0, 60) || 'My tune',
-    bpm: t.bpm,
-    beatsPerBar: t.beatsPerBar,
-    pickup: t.pickup,
-    n: t.notes.map((n) => [n.midi, Math.round(n.beat * 1000) / 1000, Math.round(n.dur * 1000) / 1000]),
-  };
-  const song = customSong(entry);
+  let id = `my-${Date.now().toString(36)}`;
+  while (songs.some((s) => s.id === id)) id += '0'; // two tunes added within the same millisecond
+  const entry = tuneToStored(id, $('#importName').value, t);
+  let song;
+  try {
+    song = storedToSong(entry);
+  } catch {
+    $('#importInfo').textContent = 'That part could not be made into a tune for the game.';
+    $('#importAdd').disabled = true;
+    return;
+  }
   store.custom.push(entry);
   songs.push(song);
   const saved = saveStore();
@@ -571,22 +627,28 @@ function removeOwn(id) {
   const [gone] = songs.splice(i, 1);
   store.custom = store.custom.filter((c) => c.id !== id);
   delete store.best[id];
-  saveStore();
+  const saved = saveStore();
   renderMenu();
-  toast(`Removed “${gone.title}”.`);
+  toast(saved ? `Removed “${gone.title}”.` : `Removed “${gone.title}” for this visit. This browser is not letting the page save the change.`, saved ? 4200 : 5200);
 }
 
 // ---- sound check ------------------------------------------------------------------
 
 let checking = false;
 async function openSoundCheck() {
+  clearTimeout(micIdleTimer);
   try {
     await audio.unlock();
     await mic.start();
   } catch (err) {
-    showProblem('Microphone', err.message || 'The microphone could not be started.', null, false);
+    if (err.code !== 'cancelled') showProblem('Microphone', err.message || 'The microphone could not be started.', null, false);
     return;
   }
+  if (document.hidden) {
+    releaseMic(); // the page went out of sight while the microphone was being opened
+    return;
+  }
+  checking = false; // opening it again is not the end of the check (see hideSheets)
   showSheet('#check');
   checking = true;
   $('#diag').textContent = diagnostics();
@@ -795,10 +857,18 @@ document.addEventListener('keyup', (ev) => {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     if (screen === 'game' && (game.state === 'countin' || game.state === 'playing')) game.pause('hidden');
+    if (resuming) {
+      // out of sight in the middle of "Resuming in 3": the flight stays paused
+      stopCountdown();
+      showSheet('#pause');
+    }
+    if (checking) hideSheets();
+    releaseMic(); // nothing listens from a page that is not showing; resuming opens it again
   } else if (screen === 'game' && game.state !== 'done') {
     keepAwake(true);
   }
 });
+window.addEventListener('pagehide', releaseMic);
 
 window.addEventListener('resize', () => {
   needLayout = true;
@@ -868,14 +938,15 @@ $('#optMetro').addEventListener('change', (ev) => {
   saveStore();
 });
 $('#btnReset').addEventListener('click', () => {
-  store.best = {};
-  saveStore();
+  store.best = Object.create(null); // no prototype, as in store.js: a song id reaches nothing but a score
+  const saved = saveStore();
   renderMenu();
-  toast('Best scores cleared.');
+  toast(saved ? 'Best scores cleared.' : 'Best scores cleared for this visit. This browser is not letting the page save the change.', saved ? 4200 : 5200);
 });
 $('#btnCheck').addEventListener('click', openSoundCheck);
 $('#btnCheckDone').addEventListener('click', () => {
   hideSheets();
+  releaseMic();
 });
 $('#btnPause').addEventListener('click', () => {
   if (game.state === 'paused') resumeWithCountdown();
@@ -892,7 +963,7 @@ $('#diagBox').addEventListener('toggle', () => {
 
 renderMenu();
 requestAnimationFrame(frame);
-loadImage(window.PP_ATLAS || 'atlas.png')
+loadImage(window.ZX_ATLAS || 'atlas.png')
   .then((img) => {
     sprites.atlasImg = img;
     sprites.px = 0; // force a redraw of the sprite sheet at the current size
@@ -901,5 +972,6 @@ loadImage(window.PP_ATLAS || 'atlas.png')
   })
   .catch(() => toast('The scenery art could not be loaded; the game still works.'));
 
-// Handles for the automated tests (tests/e2e) and for poking around in the console.
-window.__pp = { game, audio, mic, renderer, songs, settings, startSong, showMenu, diagnostics };
+// Handles for the automated tests (tests/e2e). They are set only in a browser that says it is
+// being driven by automation, so the page a visitor gets has none.
+if (navigator.webdriver) window.__zx = { game, audio, mic, renderer, songs, settings, store, startSong, showMenu, diagnostics };

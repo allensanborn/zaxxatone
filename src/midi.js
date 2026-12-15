@@ -4,9 +4,17 @@
 // which may play chords. The game needs one note at a time, so: list the parts,
 // guess which one is the tune, and reduce it to its top line.
 //
-// Pure module, covered by tests/midi.test.mjs.
+// The file is whatever somebody was given, so nothing in it is taken on trust: every
+// read stays inside the file, every loop is bounded by its size, and what comes out is
+// held to TUNE_LIMITS.
+//
+// Pure module, covered by tests/midi.test.mjs and tests/properties.test.js.
 
-const MAX_NOTES = 1500;
+import { TUNE_LIMITS } from './songs.js';
+
+const MAX_FILE_NOTES = 200000; // in the whole file: far more than any piece of music has
+const MAX_STACK = 16; // the same key struck again while it still sounds, this many deep
+const MAX_NAME = 60; // characters of a track's name
 
 function fail(msg) {
   const e = new Error(msg);
@@ -16,6 +24,7 @@ function fail(msg) {
 
 // bytes: Uint8Array. Returns { division, tempos: [{tick, bpm}], timeSigs: [{tick, num, den}],
 // tracks: [{ name, notes: [{ midi, start, end, channel }] }] } with times in ticks.
+// A track that is cut off or damaged is read as far as it makes sense.
 export function parseMidi(bytes) {
   const n = bytes.length;
   let p = 0;
@@ -34,14 +43,16 @@ export function parseMidi(bytes) {
     p += 2;
     return v;
   };
+  // A variable-length number: up to four bytes of seven bits. -1 if it does not end
+  // within that, or within the track.
   const varlen = (end) => {
     let v = 0;
-    let c;
-    do {
-      c = bytes[p++];
-      v = (v << 7) | (c & 0x7f);
-    } while (c & 0x80 && p < end);
-    return v >>> 0;
+    for (let i = 0; i < 4 && p < end; i++) {
+      const c = bytes[p++];
+      v = v * 128 + (c & 0x7f);
+      if (!(c & 0x80)) return v;
+    }
+    return -1;
   };
 
   if (n < 14 || tag() !== 'MThd') throw fail('This is not a MIDI file.');
@@ -56,6 +67,7 @@ export function parseMidi(bytes) {
   const tracks = [];
   const tempos = [];
   const timeSigs = [];
+  let total = 0;
   for (let t = 0; t < trackCount && p + 8 <= n; t++) {
     const id = tag();
     const len = u32();
@@ -67,17 +79,30 @@ export function parseMidi(bytes) {
     let tick = 0;
     let running = 0;
     let name = '';
-    const open = new Map(); // channel * 128 + note -> start ticks of notes still sounding
+    // channel * 128 + note -> { starts, head }: the start ticks of the notes still sounding,
+    // oldest first from `head` on. Taking from the head costs the same however many wait.
+    const open = new Map();
     const notes = [];
     const close = (key, at) => {
-      const starts = open.get(key);
-      if (!starts || !starts.length) return;
-      const start = starts.shift();
-      if (at > start) notes.push({ midi: key & 127, start, end: at, channel: key >> 7 });
+      const q = open.get(key);
+      if (!q || q.head >= q.starts.length) return;
+      const start = q.starts[q.head++];
+      if (q.head === q.starts.length) {
+        q.starts.length = 0;
+        q.head = 0;
+      } else if (q.head >= 1024) {
+        q.starts = q.starts.slice(q.head);
+        q.head = 0;
+      }
+      if (at > start) {
+        if (++total > MAX_FILE_NOTES) throw fail('That file has more notes in it than the game can read.');
+        notes.push({ midi: key & 127, start, end: at, channel: key >> 7 });
+      }
     };
     while (p < end) {
-      tick += varlen(end);
-      if (p >= end) break;
+      const delta = varlen(end);
+      if (delta < 0 || p >= end) break;
+      tick += delta;
       let st = bytes[p];
       if (st & 0x80) {
         p++;
@@ -86,28 +111,37 @@ export function parseMidi(bytes) {
         st = running;
       }
       if (st === 0xff) {
+        if (p >= end) break;
         const type = bytes[p++];
         const l = varlen(end);
+        if (l < 0 || p + l > end) break; // the event runs past the end: a cut-off file
         if (type === 0x51 && l === 3) {
           const us = (bytes[p] << 16) | (bytes[p + 1] << 8) | bytes[p + 2];
           if (us > 0) tempos.push({ tick, bpm: 60000000 / us });
         } else if (type === 0x58 && l >= 2) {
-          timeSigs.push({ tick, num: bytes[p], den: 1 << bytes[p + 1] });
+          const num = bytes[p];
+          const pow = bytes[p + 1];
+          if (num >= 1 && pow <= 6) timeSigs.push({ tick, num, den: 1 << pow });
         } else if (type === 0x03 && !name) {
-          for (let i = 0; i < l && p + i < end; i++) name += String.fromCharCode(bytes[p + i]);
+          for (let i = 0; i < l && i < MAX_NAME; i++) name += String.fromCharCode(bytes[p + i]);
         }
         p += l;
       } else if (st === 0xf0 || st === 0xf7) {
-        p += varlen(end);
+        const l = varlen(end);
+        if (l < 0 || p + l > end) break;
+        p += l;
       } else if (st >= 0x80 && st < 0xf0) {
         const kind = st & 0xf0;
+        const two = kind !== 0xc0 && kind !== 0xd0; // data bytes: program change and channel pressure have one
+        if (p + (two ? 2 : 1) > end) break;
         const ch = st & 0x0f;
         const a = bytes[p++] & 127;
-        const b = kind === 0xc0 || kind === 0xd0 ? 0 : bytes[p++] & 127;
+        const b = two ? bytes[p++] & 127 : 0;
         const key = ch * 128 + a;
         if (kind === 0x90 && b > 0) {
-          if (!open.has(key)) open.set(key, []);
-          open.get(key).push(tick);
+          let q = open.get(key);
+          if (!q) open.set(key, (q = { starts: [], head: 0 }));
+          if (q.starts.length - q.head < MAX_STACK) q.starts.push(tick);
         } else if (kind === 0x80 || kind === 0x90) {
           close(key, tick);
         }
@@ -115,7 +149,7 @@ export function parseMidi(bytes) {
         break; // not something a MIDI file should contain: stop reading this track
       }
     }
-    for (const key of open.keys()) while (open.get(key).length) close(key, tick);
+    for (const [key, q] of open) while (q.head < q.starts.length) close(key, tick);
     notes.sort((x, y) => x.start - y.start || y.midi - x.midi);
     tracks.push({ name: name.replace(/[^\x20-\x7e]/g, '').trim(), notes });
     p = end;
@@ -206,24 +240,26 @@ export function melodyFromPart(parsed, part) {
   }
   let notes = line.filter((x) => x.end - x.start >= div / 16);
   if (!notes.length) throw fail('No tune could be found in that part.');
-  const truncated = notes.length > MAX_NOTES;
-  if (truncated) notes = notes.slice(0, MAX_NOTES);
+  let truncated = notes.length > TUNE_LIMITS.notes;
+  if (truncated) notes = notes.slice(0, TUNE_LIMITS.notes);
 
   // bar length and where the first note falls in its bar
   const first = notes[0].start;
   let sig = { num: 4, den: 4 };
   for (const s of parsed.timeSigs) if (s.tick <= first) sig = s;
-  const beatsPerBar = Math.max(1, Math.min(12, (sig.num * 4) / sig.den));
+  const quarters = (sig.num * 4) / sig.den;
+  const beatsPerBar = Number.isFinite(quarters) ? Math.max(1, Math.min(TUNE_LIMITS.maxBeatsPerBar, quarters)) : 4;
   const b0 = first / div;
   let into = b0 % beatsPerBar;
   if (into < 0.02 || beatsPerBar - into < 0.02) into = 0;
   let pickup = into > 0 ? beatsPerBar - into : 0;
   if (Math.abs(pickup * 4 - Math.round(pickup * 4)) > 0.02) pickup = 0;
   pickup = Math.round(pickup * 4) / 4;
+  if (!(pickup >= 0 && pickup < beatsPerBar)) pickup = 0;
 
   let bpm = 0; // the tempo in force at the first note, or failing that the first one given
   for (const t of parsed.tempos) if (t.tick <= first || !bpm) bpm = t.bpm;
-  bpm = Math.max(30, Math.min(240, Math.round(bpm || 120)));
+  bpm = Math.max(TUNE_LIMITS.minBpm, Math.min(TUNE_LIMITS.maxBpm, Math.round(bpm || 120)));
 
   const out = [];
   for (const x of notes) {
@@ -231,7 +267,14 @@ export function melodyFromPart(parsed, part) {
     const dur = Math.max(1 / GRID, snap((x.end - x.start) / div));
     const prev = out[out.length - 1];
     if (prev && beat <= prev.beat) continue;
-    out.push({ midi: x.midi, beat, dur });
+    // A tune longer than the game takes is cut there (the notes are on a grid, so one
+    // that starts before the limit has room for at least a grid step).
+    if (beat >= TUNE_LIMITS.beats) {
+      truncated = true;
+      break;
+    }
+    if (beat + dur > TUNE_LIMITS.beats) truncated = true;
+    out.push({ midi: x.midi, beat, dur: Math.min(dur, TUNE_LIMITS.beats - beat) });
   }
   // close up the small gaps a played performance leaves between notes, and trim overlaps
   for (let i = 0; i < out.length - 1; i++) {

@@ -1,0 +1,169 @@
+# Makes a release when a version tag is pushed: `git tag v1.2.3 && git push origin v1.2.3`,
+# with the same version in package.json and the tagged commit on main.
+#
+# This file checks both, but a tag push runs the copy of this file that is in the tagged
+# commit, so the check is only as strong as the right to push a `v*` tag. Who has that right
+# is a repository rule: .github/rulesets/release-tags-creation.json (see
+# docs/repository-settings.md).
+#
+# The release holds the game as one HTML file, a list of what it is built from (an SBOM in
+# SPDX form), their SHA-256 checksums and, for a public repository, a signed statement that
+# these exact files were built by this workflow from this commit (SLSA build provenance, as
+# a Sigstore bundle). To check a downloaded copy against it:
+#
+#   gh attestation verify zaxxatone.html --repo <owner>/<repository>
+#
+# The game is built in one job, which can only read. A second job, which runs none of the
+# project's code or its dependencies, signs and publishes what the first one built.
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+# Blocks all cache access (see pages.yml).
+cache-mode: none
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Test and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
+    steps:
+      - name: Check out, with history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: The tag names the version in package.json, on a commit that is on main
+        run: |
+          version=$(node --print "JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).version")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error title=Tag and version differ::The tag is $GITHUB_REF_NAME, but package.json says $version."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error title=Not on main::The tagged commit is not part of main, so it is not released."
+            exit 1
+          fi
+
+      - name: Install what the lockfile lists, running no package's own scripts
+        run: npm ci --ignore-scripts
+
+      - name: Check the packages against the registry's signatures
+        run: npm audit signatures
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      # What ships inside the game: the packages that are bundled into it, not the tools
+      # that build and test it.
+      - name: List what the game is built from
+        run: npm sbom --sbom-format spdx --omit dev > dist/zaxxatone.spdx.json
+
+      # The checksums go to the publishing job twice: in the file, with the things it lists,
+      # and as this job's output, which does not travel with them.
+      - name: Checksums
+        id: sums
+        working-directory: dist
+        run: |
+          sha256sum zaxxatone.html zaxxatone.spdx.json > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          {
+            echo 'sums<<END_OF_SUMS'
+            cat SHA256SUMS.txt
+            echo 'END_OF_SUMS'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Hand the files to the publishing job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            dist/zaxxatone.html
+            dist/zaxxatone.spdx.json
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 5
+
+  publish:
+    name: Sign and publish
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # to create the release
+      id-token: write # to sign the provenance statement
+      attestations: write # to store it with the repository
+    steps:
+      - name: Fetch what was built
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+
+      # Checked against what the build job reported, not only against the list that came
+      # in the same parcel as the files.
+      - name: The files are the ones that were built
+        working-directory: release
+        env:
+          BUILT: ${{ needs.build.outputs.sums }}
+        run: |
+          if [ -z "$BUILT" ]; then
+            echo "::error title=No checksums::The build job reported no checksums to compare with."
+            exit 1
+          fi
+          printf '%s\n' "$BUILT" > ../built.sums
+          sha256sum --check --strict ../built.sums
+          cmp ../built.sums SHA256SUMS.txt
+
+      # Artifact attestations are offered for public repositories (and, for private ones,
+      # on GitHub Enterprise Cloud). Without one the release still goes out, and says so.
+      - name: Attest where and from what the game was built
+        id: attest
+        if: github.repository_visibility == 'public'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            release/zaxxatone.html
+            release/zaxxatone.spdx.json
+
+      - name: Put the statement beside the files
+        if: github.repository_visibility == 'public'
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: cp "$BUNDLE" release/zaxxatone.intoto.jsonl
+
+      - name: Say that there is no statement
+        if: github.repository_visibility != 'public'
+        run: echo "::notice title=Released without provenance::This repository is private, and artifact attestations are offered for public repositories. The release has the game, its SBOM and their checksums, but no signed statement of where it was built."
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "Zaxxatone ${GITHUB_REF_NAME#v}" \
+            --generate-notes \
+            release/*

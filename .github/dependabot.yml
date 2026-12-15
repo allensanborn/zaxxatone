@@ -1,0 +1,35 @@
+# Keeps the pinned versions moving: every week Dependabot looks for newer releases of the
+# npm packages (package.json and the lockfile) and of the actions the workflows use (the
+# commit each is pinned to, and the version in the comment beside it), and opens pull
+# requests. A release is only proposed once it has been out for a week, which is long
+# enough for most bad releases to be found and withdrawn. Fixes for known vulnerabilities
+# are not held back by that.
+#
+# Not covered, so to be bumped by hand now and then: the Node version in .node-version,
+# the runner image named in the workflows (ubuntu-24.04), and tools/requirements.txt.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      build-and-test-tools:
+        dependency-type: development
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      actions:
+        patterns: ['*']

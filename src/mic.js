@@ -1,9 +1,11 @@
 // Sound in: microphone capture and per-frame pitch analysis.
 //
-// The microphone is never routed to the speakers. Browser voice processing
-// (echo cancellation, noise suppression, auto gain) is switched off where the
-// browser allows it: those filters are built for speech and will mangle or
-// mute a held instrument note.
+// The microphone is never routed to the speakers, never recorded and never sent
+// anywhere: it feeds an analyser, and only the pitch read from it is used. It is
+// opened when asked and closed again with stop(); the page (src/main.js) holds it
+// only while something is listening. Browser voice processing (echo cancellation,
+// noise suppression, auto gain) is switched off where the browser allows it: those
+// filters are built for speech and will mangle or mute a held instrument note.
 
 import { PitchDetector, windowSizeFor } from './pitch.js';
 import { setAudioSession } from './audio.js';
@@ -11,7 +13,7 @@ import { setAudioSession } from './audio.js';
 export class MicError extends Error {
   constructor(code, message) {
     super(message);
-    this.code = code; // 'unsupported' | 'blocked' | 'denied' | 'nodevice' | 'failed'
+    this.code = code; // 'unsupported' | 'blocked' | 'denied' | 'nodevice' | 'failed' | 'cancelled'
   }
 }
 
@@ -46,16 +48,37 @@ export class MicInput {
     this.lost = false; // the device went away while in use
     this.last = { freq: 0, midi: 0, rms: 0, clarity: 0, fast: 0, fresh: false, t: 0 };
     this._lastT = -1;
+    this._starting = null; // the start under way, if any
+    this._gen = 0; // goes up with every stop(), so a start can tell it was overtaken
   }
 
   static supported() {
     return typeof navigator !== 'undefined' && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
   }
 
-  // Ask for the microphone. Call from a tap or key press.
-  async start() {
-    if (this.open && !this.lost) return;
+  // Ask for the microphone. Call from a tap or key press. A second call while the first
+  // is still waiting (for the browser's permission question, say) joins it instead of
+  // opening the device twice.
+  //
+  // paused: the game's sound is paused and has to stay paused (a paused flight is about to
+  // go on). The audio clock is the song's clock: starting it here would let the tune run
+  // on while the browser asks its question and the player is counted back in.
+  start({ paused = false } = {}) {
+    if (this.open && !this.lost) return Promise.resolve();
+    if (!this._starting) {
+      const mine = this._open(paused);
+      const done = () => {
+        if (this._starting === mine) this._starting = null;
+      };
+      this._starting = mine;
+      mine.then(done, done);
+    }
+    return this._starting;
+  }
+
+  async _open(paused = false) {
     this.stop();
+    const gen = this._gen;
     if (!MicInput.supported()) {
       const insecure = typeof window !== 'undefined' && window.isSecureContext === false;
       throw new MicError(
@@ -65,7 +88,9 @@ export class MicInput {
           : 'This browser does not offer microphone access to web pages.',
       );
     }
-    const ctx = await this.audio.unlock();
+    const ctx = paused && this.audio.ctx ? this.audio.ctx : await this.audio.unlock();
+    const cancelled = () => new MicError('cancelled', 'The microphone was not needed any more.');
+    if (gen !== this._gen) throw cancelled(); // stop() came first: do not even ask
     let stream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
@@ -87,6 +112,12 @@ export class MicInput {
         throw explain(err);
       }
     }
+    // stop() was called while the browser was still asking: the microphone is no longer
+    // wanted, so let go of it at once.
+    if (gen !== this._gen) {
+      for (const t of stream.getTracks()) t.stop();
+      throw cancelled();
+    }
     setAudioSession('play-and-record');
     this.stream = stream;
     const track = stream.getAudioTracks()[0];
@@ -95,8 +126,10 @@ export class MicInput {
         this.lost = true;
       });
     }
-    // Opening the microphone can suspend or re-route audio on phones: make sure we are running.
-    if (ctx.state !== 'running') await this.audio.unlock();
+    // Opening the microphone can suspend or re-route audio on phones: make sure we are running
+    // (unless the sound is paused on purpose: resuming the flight starts it again).
+    if (!paused && ctx.state !== 'running') await this.audio.unlock();
+    if (gen !== this._gen) throw cancelled(); // stop() has already closed the stream
     this._attach(ctx.createMediaStreamSource(stream), false);
   }
 
@@ -158,7 +191,10 @@ export class MicInput {
     return out;
   }
 
+  // Let go of the microphone (the browser's recording mark goes out) and of any stand-in node.
   stop() {
+    this._gen++;
+    this._starting = null; // a start still under way finds itself overtaken and gives the device back
     if (this.stream) {
       for (const t of this.stream.getTracks()) t.stop();
       if (!this.virtual) setAudioSession('playback');

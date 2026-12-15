@@ -255,20 +255,60 @@ export function buildSong(def) {
   };
 }
 
+// How big a tune that did not come with the game may be. Nobody flies a tune past these, and
+// holding every such tune to them keeps each loop over a song short: a tune comes from a file
+// somebody was given, or out of the browser's storage, and neither is to be taken on trust.
+export const TUNE_LIMITS = {
+  notes: 1500,
+  beats: 5000, // from the first note to the end of the last
+  minBpm: 30,
+  maxBpm: 240,
+  maxBeatsPerBar: 12,
+  title: 60, // characters
+};
+
+const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+
 // A song from a plain note list, for imported tunes. list: [{ midi, beat, dur }] in
-// order and not overlapping, with beat 0 at the first note; def.pickup beats come
-// before the first full bar.
+// order, with beat 0 at the first note; def.pickup beats come before the first full bar.
+// Throws unless everything is of the expected kind and within TUNE_LIMITS. A note that
+// runs into the next one is cut short where the next one starts.
 export function songFromNotes(def, list) {
+  const L = TUNE_LIMITS;
+  if (!def || typeof def !== 'object') throw new Error('A song needs a description');
+  if (typeof def.id !== 'string' || !def.id) throw new Error('A song needs an id');
+  if (typeof def.title !== 'string') throw new Error('A song needs a title');
+  const bpm = def.bpm;
+  if (!isNum(bpm) || bpm < L.minBpm || bpm > L.maxBpm) throw new Error(`A song needs a tempo between ${L.minBpm} and ${L.maxBpm} beats a minute`);
   const bpb = def.beatsPerBar;
+  if (!isNum(bpb) || bpb < 1 || bpb > L.maxBeatsPerBar) throw new Error(`A song needs between 1 and ${L.maxBeatsPerBar} beats in a bar`);
   const pickup = def.pickup ?? 0;
+  if (!isNum(pickup) || pickup < 0 || pickup >= bpb) throw new Error('The upbeat must be shorter than a bar');
+  if (!Array.isArray(list) || !list.length) throw new Error('A song needs at least one note');
+  if (list.length > L.notes) throw new Error(`A song can have at most ${L.notes} notes`);
+
   const firstBar = pickup > 0 ? pickup : bpb;
   const barOf = (beat) => (beat < firstBar - 1e-9 ? 0 : 1 + Math.floor((beat - firstBar) / bpb + 1e-9));
-  const notes = list.map((n) => ({ midi: n.midi, beat: n.beat, dur: n.dur, bar: barOf(n.beat) }));
-  if (!notes.length) throw new Error('A song needs at least one note');
+  const notes = [];
+  for (const n of list) {
+    if (!n || typeof n !== 'object') throw new Error('A note is missing');
+    const { midi, beat, dur } = n;
+    if (!Number.isInteger(midi) || midi < 0 || midi > 127) throw new Error('A note has a pitch outside the MIDI range');
+    if (!isNum(beat) || beat < 0 || !isNum(dur) || !(dur > 0)) throw new Error('A note has no proper place or length');
+    const prev = notes[notes.length - 1];
+    if (prev) {
+      if (!(beat > prev.beat)) throw new Error('The notes are not in order');
+      if (prev.beat + prev.dur > beat) prev.dur = beat - prev.beat;
+    }
+    notes.push({ midi, beat, dur, bar: barOf(beat) });
+  }
   const last = notes[notes.length - 1];
-  const totalBeats = Math.ceil(last.beat + last.dur - 1e-6);
+  if (last.beat + last.dur > L.beats + 1e-6) throw new Error(`A song can be at most ${L.beats} beats long`);
+  const totalBeats = Math.max(1, Math.ceil(last.beat + last.dur - 1e-6)); // never nought: the game divides by it
+  // Bar lines, counted out rather than stepped to: a step that fails to advance cannot spin.
   const bars = [0];
-  for (let b = firstBar; b < totalBeats - 1e-9; b += bpb) bars.push(b);
+  const barCount = Math.ceil((totalBeats - 1e-9 - firstBar) / bpb);
+  for (let i = 0; i < barCount; i++) bars.push(firstBar + i * bpb);
   let lo = Infinity;
   let hi = -Infinity;
   for (const n of notes) {
@@ -278,9 +318,9 @@ export function songFromNotes(def, list) {
   return {
     id: def.id,
     title: def.title,
-    by: def.by ?? '',
-    level: def.level ?? -1,
-    bpm: def.bpm,
+    by: typeof def.by === 'string' ? def.by : '',
+    level: Number.isInteger(def.level) ? def.level : -1,
+    bpm,
     beatsPerBar: bpb,
     pickup,
     notes,

@@ -1,0 +1,7 @@
+# Who is asked to review a change. One owner for everything; the workflows and the files
+# that decide what gets installed are named again so the intent survives a later split.
+*                  @allensanborn
+/.github/          @allensanborn
+/package.json      @allensanborn
+/package-lock.json @allensanborn
+/.npmrc            @allensanborn

@@ -1,15 +1,24 @@
-# Pitch Pilot
+# Zaxxatone
 
 An isometric flying game that trains you to play in tune on an Otamatone (or any other instrument, or your voice). The pitch you play is the altitude of the ship. The ship stays in the middle of the screen and only moves up and down; the song scrolls towards it as a row of floating bars, one per note, and a trail behind the ship shows where your pitch has been.
 
 It starts with a warm-up scale and ten public-domain Christmas tunes, and you can add your own from MIDI files.
 
+The name is a nod to Zaxxon, Sega's isometric arcade game of 1982, and to the Otamatone, the instrument made by Maywa Denki. This project has no connection with either company and is not endorsed by them; both names belong to their owners.
+
 ## Play it
 
-The whole game is one file: [`dist/pitch-pilot.html`](dist/pitch-pilot.html). It needs no server and no network.
+The whole game is one HTML file, `zaxxatone.html`. It needs no server and no network. The file is built, not kept in the repository, so there are four ways to get it:
+
+- **The published site**, if GitHub Pages is turned on for the repository (see [Publishing](#publishing-and-releases)): `https://<owner>.github.io/zaxxatone/`. This is the one to use on a phone.
+- **A release**, once there is one: `zaxxatone.html` is attached to each release on the repository's Releases page.
+- **The latest build**: on the Actions tab, open the newest "Build and publish" run and download the `zaxxatone` artifact. Runs keep it for 30 days.
+- **Build it yourself**: `npm ci && npm run build` writes `dist/zaxxatone.html`.
+
+Then:
 
 - **On a computer:** open the file in Chrome, Edge or Firefox and allow the microphone when asked. (Not checked in Safari, which may refuse the microphone to a page opened from disk.)
-- **On a phone or tablet:** browsers only give the microphone to pages served over `https`, so the game has to be on a web host first. This repository can publish itself to GitHub Pages (see [Publishing](#publishing)); any other static host will do as well, since the game is a single file. Touch and Demo modes work without that.
+- **On a phone or tablet:** browsers only give the microphone to pages served over `https`, so the game has to come from a web host: the published site, or any other static host, since the game is a single file. Touch and Demo modes work without that.
 - **Inside a preview viewer that blocks the microphone** (the Claude artifact viewer does): Touch and Demo work, and the page says plainly that Instrument mode is not available there.
 
 Headphones are best. Without them the game hears its own guide notes through the microphone; it measures that echo during the count-in and ignores it, but a loud speaker close to the microphone still makes pitch tracking harder.
@@ -69,7 +78,8 @@ To add a tune, add an entry with `id`, `title`, `by`, `level`, `bpm`, `beatsPerB
 - A MIDI file usually holds several parts. The game lists them, leaves out the drum channel, and guesses which one is the melody (the part's name, how high it sits, and whether it plays one note at a time or chords). The guess can be changed in the "Part to follow" list before adding.
 - The game needs one note at a time, so where a part plays several notes together the top one is taken.
 - The tune is moved by whole octaves, if needed, to sit around the staff. Any octave counts when you play, so this only affects where the guide notes sound.
-- The tempo is the one in force at the first note. Tempo changes later in the file are ignored. Only the first 1500 notes of a very long file are used.
+- The tempo is the one in force at the first note. Tempo changes later in the file are ignored.
+- A tune can be up to 1,500 notes and 5,000 beats long. A longer one is cut there, and the page says so. There is room for 30 tunes of your own.
 
 ### How the tunes were checked
 
@@ -84,50 +94,80 @@ Still open:
 - **Jingle Bells, We Wish You a Merry Christmas, Deck the Halls** and **Angels We Have Heard on High** are not in Mutopia, so they rest on the two transcriptions agreeing.
 - Carols are printed with small variations from book to book; these follow the commonest versions.
 
+## Security
+
+The game is one page with no server behind it. What it can do on a player's device, and how that is kept small:
+
+- **Nothing leaves the device.** The page makes no network requests, and its content security policy holds it to that: it may run only the script and styles it was built with (named by their hashes), may load pictures only from its own address (on GitHub Pages that is everything under `<owner>.github.io`), and may not fetch, post a form or open a connection anywhere. Script that somehow got into the page would not run. That is the half that matters, because a policy cannot stop a page from being sent to another address: what keeps data in is that nothing but the game's own script runs.
+- **The microphone** is asked for only when something is about to listen: when you start a flight in Instrument mode, open the sound check, or resume a flight after the microphone was let go. The sound is analysed in the page and is never recorded, stored or sent. The microphone is let go when nothing is listening: at once when you go back to the song list, leave the sound check or hide the page, and after 20 seconds on a paused flight or on the results of a finished one (so that carrying straight on, or flying again, does not ask twice). Letting go means stopping the stream, which is what clears the browser's recording mark.
+- **MIDI files** are read in the page and go nowhere. A file is somebody else's data, so nothing in it is trusted: every read stays inside the file, files over 3 MB or with more than 200,000 notes are refused, and what comes out is held to the limits above. A damaged file is refused with a reason or read as far as it makes sense.
+- **Stored data.** The browser keeps your options, best scores and added tunes under the key `zaxxatone:v1` (what an earlier version kept under `pitch-pilot:v1` is carried over). Browser storage belongs to the address, not to the page, and other pages at the same address can write there, so everything read back is checked again on every visit: anything of the wrong kind or size is replaced by its default, and a tune that does not hold together is dropped.
+- **Dependencies.** One library is bundled into the game (Isomer, MIT). The tools that build and test it are pinned to exact versions in `package.json`, installed from the lockfile, and none of their install scripts are run. Every GitHub Action is pinned to a commit.
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md). The checks behind this section are described under [Development](#development): unit tests for each limit, property-based tests that feed the readers made-up and damaged input, and browser checks that try to break the policy from inside the page.
+
 ## Development
 
+Node 22 (the exact release is in `.node-version`).
+
 ```
-npm install        # esbuild and Isomer
-npm run build      # writes dist/pitch-pilot.html and dist/artifact/
-npm test           # unit tests: pitch detection, tracking, scoring, songs, MIDI import, engine feedback
-npm run e2e        # end-to-end checks in headless Chromium (needs Playwright; takes about nine minutes)
+npm ci             # the exact versions in the lockfile; no package's install scripts are run (.npmrc)
+npm run build      # writes dist/zaxxatone.html and dist/site/
+npm run build:embed  # the same, plus dist/embed/ (see below)
+npm test           # unit tests and property-based tests
+npx playwright install chromium   # once: the browser the end-to-end checks drive
+npm run e2e:quick  # browser checks that do not depend on timing (under a minute); CI runs these
+npm run e2e        # every end-to-end check, flying whole songs in real time (about ten minutes)
 ```
 
-`npm run e2e` flies whole songs with a synthetic player fed in where the microphone would be: in tune, flat, sharp, an octave out, wrong notes, silent, late, in a noisy room, and with the game's own sound echoed back into the "microphone". It also clicks through the screens at phone, tablet and laptop sizes, plays by touch and keyboard, pauses and resumes, tries a missing and a refused microphone, runs a real `getUserMedia` stream from Chromium's fake capture device, adds tunes from MIDI files through the file picker and flies them, runs the two-file build inside a sandboxed frame, and flies at set distances from the note to see the engines answer (brightest and most sparks dead on, none when silent, held still while paused, fewer when the device asks for reduced motion).
+`npm test` covers pitch detection, tracking, scoring, the songs, MIDI import, stored data, the engine feedback, and the opening and letting go of the microphone (against a stand-in for the browser). `tests/properties.test.js` uses [fast-check](https://fast-check.dev) to feed the MIDI reader, the stored-data check and the song builder thousands of made-up inputs (well-formed, damaged and plain random) and holds every result to the limits.
 
-`npm run build` writes the game twice. `dist/pitch-pilot.html` is one self-contained file with the art inside it; it is committed, so the game can be opened straight from a checkout. `dist/artifact/` holds the same page as `index.html` with the sprite sheet beside it as `atlas.png`; it is what gets published, and it is not committed. After changing anything the build reads (`src/`, `assets/`, `tools/build.mjs`, the dependencies), build and commit `dist/pitch-pilot.html` along with the change: the workflow below fails if the committed file is not what the sources build.
+`npm run e2e` flies whole songs with a synthetic player fed in where the microphone would be: in tune, flat, sharp, an octave out, wrong notes, silent, late, in a noisy room, and with the game's own sound echoed back into the "microphone". It also clicks through the screens at phone, tablet and laptop sizes, plays by touch and keyboard, pauses and resumes, tries a missing and a refused microphone, runs a real `getUserMedia` stream from Chromium's fake capture device and watches the stream itself to see the microphone let go (on leaving the sound check by its button, by another sheet opening over it or by the page being hidden; on going back to the song list; when the page is hidden in mid-flight; 20 seconds into a pause; 20 seconds after a flight), pauses and resumes such a flight each of those ways and checks that the tune goes on from the beat it stopped at, adds tunes from MIDI files through the file picker and flies them, gives the file picker damaged and hostile files, starts the page on damaged and hostile stored data, tries to break the content security policy from inside the page, runs the two-file build inside a sandboxed frame, and flies at set distances from the note to see the engines answer.
 
-## Publishing
+The end-to-end checks steer the game through a handle, `window.__zx`, which the page only sets up in a browser that is under automation (`navigator.webdriver`). It is not there for a player.
 
-`.github/workflows/pages.yml` runs on every push to `main`, on pull requests, and by hand from the Actions tab. It installs the dependencies, runs the unit tests, builds, and checks that the committed `dist/pitch-pilot.html` is up to date. The end-to-end checks are not part of it: they need a browser and run in real time.
+`npm run build` writes the game twice. `dist/zaxxatone.html` is one self-contained file with the art inside it. `dist/site/` is what gets published: the same page as `index.html` with the sprite sheet beside it as `atlas.png`, plus a copy of the single file. Nothing under `dist/` is committed.
 
-On `main` it then publishes the game to GitHub Pages, if Pages is turned on for the repository. While Pages is off, the run says "Not published" and ends green.
+`npm run build:embed` also writes `dist/embed/`: the site page without a content security policy of its own. That one is for a viewer that adds scripts of its own to the page it shows and applies its own policy, as the Claude artifact viewer does; the page's policy would refuse the viewer's scripts. It is not what gets published.
+
+Source layout:
+
+- `src/pitch.js`, `src/tracker.js`, `src/scoring.js`, `src/songs.js`, `src/midi.js`, `src/store.js` (the check on stored data), `src/fx.js` (engine level and sparks): the logic, free of browser APIs and covered by `tests/`.
+- `src/audio.js` (synth and scheduler), `src/mic.js` (microphone), `src/game.js` (one flight, from count-in to results).
+- `src/world.js`, `src/sprites.js`, `src/render.js`: scenery, sprites and drawing.
+- `src/main.js`, `src/styles.css`, `src/index.template.html`: screens and wiring.
+- `tools/build.mjs`: bundles everything into one HTML file (and the two-file build for publishing), and works out the content security policy from what it bundled (the policy names the script and styles by their hashes, which is why `.gitattributes` gives every checkout the same line endings). `tools/build-atlas.py`: rebuilds the sprite sheet from the source art (not needed for a normal build; the sheet is committed). `tools/signals.mjs` and `tools/midifile.mjs` make the synthetic sound and the MIDI files the tests use.
+
+## Publishing and releases
+
+The workflows are in `.github/workflows`:
+
+- **Build and publish** (`pages.yml`) runs on every push to `main`, on pull requests, and by hand from the Actions tab. It installs the dependencies, checks them against the registry's signatures, runs the unit tests, builds, keeps the built game with the run, and runs the quick browser checks. On `main` it then publishes the game to GitHub Pages, if Pages is turned on. While Pages is off, the run says "Not published" and ends green.
+- **Release** (`release.yml`) runs when a version tag is pushed, and goes on only if the tag is `v` followed by the version in `package.json` and the tagged commit is on `main`. A tag push runs the workflow file as it is in the tagged commit, so that check is only as strong as the rule on who may push a `v*` tag at all (`.github/rulesets/release-tags-creation.json`). It attaches to the release the game, a list of what it is built from (an SBOM), their checksums and, for a public repository, a signed statement of where and from what the files were built. `gh attestation verify zaxxatone.html --repo <owner>/zaxxatone` checks a downloaded copy against that statement; adding `--source-digest <commit>` holds it to a commit you have looked at.
+- **CodeQL** (`codeql.yml`), **Scorecard** (`scorecard.yml`) and **Dependency review** (`dependency-review.yml`) look for security problems in the code, in how the repository is set up, and in dependency changes. Most of what they do is only offered for public repositories on GitHub's free plan; on a private one those jobs skip themselves.
+- **Dependabot** (`.github/dependabot.yml`) proposes updates to the pinned npm packages and actions every week.
 
 To turn publishing on, choose **GitHub Actions** under **Settings → Pages → Build and deployment → Source**, then push to `main` or run the workflow by hand. Two things to know first:
 
 - On GitHub's free plan, Pages is only offered for public repositories. On a paid plan a private repository can have a site.
 - Either way the site itself is public: anyone with the address can open it.
 
-The address is `https://<owner>.github.io/pitch-pilot/`; the workflow run and the Pages settings show it. What is published is the two-file build, plus `pitch-pilot.html` (the single file) at the same address for anyone who wants to save the game and play it offline. The site is served over `https`, which is what phone browsers ask for before they offer the microphone.
+The address is `https://<owner>.github.io/zaxxatone/`; the workflow run and the Pages settings show it. The site is served over `https`, which is what phone browsers ask for before they offer the microphone.
 
-Source layout:
-
-- `src/pitch.js`, `src/tracker.js`, `src/scoring.js`, `src/songs.js`, `src/midi.js`, `src/fx.js` (engine level and sparks): the logic, free of browser APIs and covered by `tests/`.
-- `src/audio.js` (synth and scheduler), `src/mic.js` (microphone), `src/game.js` (one flight, from count-in to results).
-- `src/world.js`, `src/sprites.js`, `src/render.js`: scenery, sprites and drawing.
-- `src/main.js`, `src/styles.css`, `src/index.template.html`: screens and wiring.
-- `tools/build.mjs`: bundles everything into one HTML file (and the two-file build for publishing). `tools/build-atlas.py`: rebuilds the sprite sheet from the source art (not needed for a normal build; the sheet is committed). `tools/signals.mjs` and `tools/midifile.mjs` make the synthetic sound and the MIDI files the tests use.
+The settings that live in GitHub and not in files (branch rules, security features, what Actions may run), and how the repository measures up against the OpenSSF Scorecard check by check, are in [docs/repository-settings.md](docs/repository-settings.md).
 
 ## Not tested, and known limits
 
 - **No real instrument and no real phone were involved.** Everything above was checked with synthetic sound in headless Chromium. How a real Otamatone's tone, a phone's microphone processing, iOS audio routing or Bluetooth latency behave is unknown until somebody plays it.
 - The Otamatone's exact range was not confirmed; the game does not depend on it because any octave counts.
-- MIDI import was checked with files written by the test tools (a tune among bass, chords and drums; upbeats; chords in the melody part), not against a collection of MIDI files from the wild. A file whose melody shares a part with its accompaniment will pick up accompaniment notes wherever the melody rests.
+- MIDI import was checked with files written by the test tools (a tune among bass, chords and drums; upbeats; chords in the melody part) and with made-up and damaged files, not against a collection of MIDI files from the wild. A file whose melody shares a part with its accompaniment will pick up accompaniment notes wherever the melody rests.
 - Best scores and settings are kept in the browser's local storage, per device and per address: the published site and a copy opened from disk do not share them.
-- **The publishing steps of the workflow have not run.** GitHub Pages was off when the workflow was written, so the upload and the deployment are unproven until a first deployment goes through. What was checked instead: the workflow file passes `actionlint`, the step that asks whether Pages is on was run against a stand-in for GitHub's answer ("on", "on but deploying from a branch", "off", refused), and the site folder it puts together was served from a `/pitch-pilot/` sub-path and played in headless Chromium.
+- **Parts of the workflows have not run.** They need a public repository or a first release, and when they were written there was neither, so these are unproven until the day they first run: publishing to Pages, CodeQL, the published Scorecard result, dependency review, and the whole release workflow. What was checked instead: the workflow files pass `actionlint` and `zizmor`; the commands the release workflow runs (the version check, the SBOM, the checksums and their comparison in the publishing job) were run by hand; the step that asks whether Pages is on was run against a stand-in for GitHub's answer; the site folder was served from a `/zaxxatone/` sub-path and played in headless Chromium.
+- The rulesets in `.github/rulesets` were checked against GitHub's published description of its API, not imported into a repository.
 
 ## Credits and licences
 
+- The game's own code is under the [MIT licence](LICENSE).
 - Scenery and spacecraft art: [Space Kit](https://kenney.nl/assets/space-kit) by Kenney, CC0 1.0 (public domain). Recoloured and packed into `assets/atlas.png` by `tools/build-atlas.py`. See `assets/LICENSE.md`.
 - Trees, gifts, candy canes, snowmen and lamps are drawn at run time with [Isomer](https://github.com/jdan/isomer) by Jordan Scales, MIT licence (bundled; the licence text is in the built file).
 - The tunes are in the public domain. The Mutopia Project's engravings were used only to check them.

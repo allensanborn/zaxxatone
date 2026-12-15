@@ -2,6 +2,10 @@
 # On main it also publishes the game to GitHub Pages, if Pages is turned on for the
 # repository (Settings → Pages → Build and deployment → Source: GitHub Actions).
 # While Pages is off, the run says so and ends green without publishing.
+#
+# Every action is pinned to a full commit (the comment gives the release it belongs to;
+# Dependabot keeps both up to date), the runner image and the Node version are named
+# exactly, and the packages are installed from the lockfile without running their scripts.
 name: Build and publish
 
 on:
@@ -13,10 +17,22 @@ on:
 permissions:
   contents: read
 
+# Blocks all cache access: nothing here is restored from, or saved to, a cache that some
+# other run could have written. A key GitHub Actions added in September 2026; linters from
+# before then report it as unknown (actionlint: -ignore 'unexpected key "cache-mode"').
+cache-mode: none
+
+# A newer run for the same pull request replaces the one in progress. On main a run in
+# progress is never cut short: a newer one waits for it (and if a third arrives meanwhile,
+# it takes the waiting one's place, so the newest commit is always the one that gets built).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     name: Test and build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -24,15 +40,22 @@ jobs:
     outputs:
       publish: ${{ steps.pages.outputs.publish }}
     steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v7
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: 22
-          cache: npm
+          persist-credentials: false
 
-      - name: Install
-        run: npm ci
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Install what the lockfile lists, running no package's own scripts
+        run: npm ci --ignore-scripts
+
+      - name: Check the packages against the registry's signatures
+        run: npm audit signatures
 
       - name: Unit tests
         run: npm test
@@ -40,13 +63,15 @@ jobs:
       - name: Build
         run: npm run build
 
-      # dist/pitch-pilot.html is committed so the game can be opened straight from a checkout.
-      - name: The committed build is what the sources build
-        run: |
-          if ! git diff --quiet -- dist/pitch-pilot.html; then
-            echo "::error file=dist/pitch-pilot.html,title=Stale build::dist/pitch-pilot.html is not what the sources build. Run 'npm run build' and commit the result."
-            exit 1
-          fi
+      # The built game is not kept in the repository. Each run keeps its own copy here:
+      # one HTML file that needs no server and no network.
+      - name: Keep the built game with this run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zaxxatone
+          path: dist/zaxxatone.html
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Is GitHub Pages turned on?
         id: pages
@@ -84,27 +109,54 @@ jobs:
 
       # The site is the two-file build (the page, with the sprite sheet beside it), plus the
       # single-file build for anyone who wants to save the game and play it offline.
-      - name: Put the site together
-        if: steps.pages.outputs.publish == 'true'
-        run: |
-          mkdir _site
-          cp dist/artifact/index.html dist/artifact/atlas.png dist/pitch-pilot.html _site/
-
       - name: Upload the site
         if: steps.pages.outputs.publish == 'true'
-        uses: actions/upload-pages-artifact@v5
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
-          path: _site
+          path: dist/site
+
+  # The built game in a real browser: the screens at phone, tablet and laptop sizes, the
+  # content security policy, damaged MIDI files, and damaged or hostile stored data. The
+  # flights that play whole songs in real time are left to `npm run e2e` on a developer's
+  # machine: they take minutes and need steadier timing than a shared runner gives.
+  browser:
+    name: Browser checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Install what the lockfile lists, running no package's own scripts
+        run: npm ci --ignore-scripts
+
+      # The browser build that belongs to the Playwright version in the lockfile.
+      - name: Install the browser the checks drive
+        run: npx playwright install --with-deps chromium
+
+      - name: Build
+        run: npm run build
+
+      - name: Browser checks
+        run: npm run e2e:quick
 
   deploy:
     name: Publish to GitHub Pages
-    needs: build
+    needs: [build, browser]
     if: needs.build.outputs.publish == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      pages: write
-      id-token: write
+      pages: write # to publish the site
+      id-token: write # to prove to Pages that the site comes from this workflow
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -115,4 +167,4 @@ jobs:
     steps:
       - name: Deploy
         id: deployment
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

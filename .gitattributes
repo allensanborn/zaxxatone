@@ -1,0 +1,5 @@
+# Line endings are LF in every checkout, on every system. The build hashes the page's script and
+# style for its Content-Security-Policy; a browser reads CRLF as LF, so a checkout with Windows
+# line endings would build a page whose own script the browser refuses to run.
+* text=auto eol=lf
+*.png binary

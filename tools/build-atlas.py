@@ -4,6 +4,7 @@
 The source pack (CC0, https://kenney.nl/assets/space-kit) is not committed. Fetch it with
     npm pack @anabis/kenney-space-kit-mirror@2.0.0
 unpack it somewhere, and pass the path of its assets/Isometric folder:
+    python3 -m pip install -r tools/requirements.txt
     python3 tools/build-atlas.py <path-to>/assets/Isometric
 
 Every source image is a 512x512 render from the same camera, so the tile the model stands on

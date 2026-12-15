@@ -1,0 +1,5 @@
+# What tools/build-atlas.py needs, at the versions the committed sprite sheet was made with.
+# Only for rebuilding the sprite sheet from the source art; a normal build does not use Python.
+#   python3 -m pip install -r tools/requirements.txt
+numpy==2.5.3
+pillow==13.0.0
