@@ -25,6 +25,8 @@ Import the files in [`.github/rulesets`](../.github/rulesets) with New ruleset �
 - `release-tags.json`: a tag named `v…` can never be moved or deleted, by anyone.
 - `release-tags-creation.json`: only a repository admin can create a tag named `v…`. Pushing a version tag starts the release workflow, and the copy of the workflow that runs is the one in the tagged commit, so the right to push such a tag is the right to publish a release. This rule keeps that right with the admins. It is a file of its own so that its exemption covers creating a tag and nothing else. After importing it, check that its bypass list reads "Repository admin".
 
+On import GitHub adds a setting of its own to the pull request rule, switched on: `require_extra_approval_for_unattributed_changes`. It is newer than these files and is not in them, so GitHub's default applies. GitHub's own description of it could not be read when this was written. Other projects report that it makes a pull request opened by an app wait for one approval from a person, even where the ruleset asks for none, and that switching it off in the ruleset lifts that. Here, with it on, the first two pull requests both read as ready to merge without an approval: one from Dependabot, and one opened by a coding agent under the owner's account, with its commits in the agent's name.
+
 **Actions → General**
 
 - Actions permissions: allow actions created by GitHub, plus `ossf/scorecard-action@*`. Turn on "Require actions to be pinned to a full-length commit SHA".
@@ -41,6 +43,10 @@ Import the files in [`.github/rulesets`](../.github/rulesets) with New ruleset �
 - Private vulnerability reporting: on. `SECURITY.md` sends reporters there.
 - Secret scanning and push protection: on.
 - Code scanning: leave CodeQL **default setup** off. `.github/workflows/codeql.yml` is the advanced setup, and the two should not run side by side.
+
+**Your own GitHub account** (your profile picture → Settings → Emails; not a repository setting)
+
+- Turn on "Keep my email addresses private" before you merge anything in a public repository. GitHub writes the address on your account into the commits it makes for you on the website: a squash merge of your own pull request records you as its author, and a rebase merge of anyone's records you as its committer. With the setting on it uses your no-reply address. GitHub's sample push events show the same no-reply address where an event names the pusher and the owner, which matters because some actions print the event in their log ([Publishing](publishing.md#the-workflows) has the case that came up here).
 
 **Outside GitHub**
 
@@ -69,11 +75,13 @@ Import the files in [`.github/rulesets`](../.github/rulesets) with New ruleset �
 | Security-Policy | `SECURITY.md` | | 10 |
 | Signed-Releases | `.github/workflows/release.yml` attaches signed build provenance to each release. | A public repository (attestations), and a first release. Not scored while there is no release. | 10 |
 | Token-Permissions | Every workflow starts read-only and gives a job a write permission only where it is used. | | 10 |
-| Vulnerabilities | The Scorecard workflow asks the OSV database about the lockfile on every push to `main` and once a week, on a private repository too. Its first run, on 15 December 2026, found none. | Dependabot alerts on, to hear about new ones between runs. | 10 |
+| Vulnerabilities | The Scorecard workflow asks the OSV database about the lockfile once a week, when a branch protection rule changes and whenever it is started by hand, on a private repository too. Its first run, on 15 December 2026, found none. | Dependabot alerts on, to hear about new ones between runs. | 10 |
 
 Two of the checks cannot be satisfied by one person however the repository is set up (Code-Review and Contributors), and Maintained only needs time to pass.
 
 The first run on GitHub, on 15 December 2026, with the repository private and none of the settings above made yet, scored 7.0 overall. Every check that the files decide scored 10: Binary-Artifacts, Dangerous-Workflow, Dependency-Update-Tool, Fuzzing, License, Pinned-Dependencies, SAST, Security-Policy, Token-Permissions and Vulnerabilities. Contributors scored 3. Branch-Protection, CII-Best-Practices, Code-Review and Maintained scored 0. CI-Tests, Packaging and Signed-Releases were not scored, for want of a pull request, a package and a release. While the repository is private the result is not published; it is kept with each run of the Scorecard workflow, as a file and in the job's log.
+
+The first published run came later the same day, once the repository was public, and scored the same, check for check. Pages, private vulnerability reporting, secret scanning and the two rulesets for release tags were on by then, none of which Scorecard scores; the ruleset for `main` was imported twenty seconds after that run read the branch, so Branch-Protection still read 0. The published result is at <https://scorecard.dev/viewer/?uri=github.com/allensanborn/zaxxatone>, and the four checks that scored 0 were also filed under Security → Code scanning.
 
 Branch-Protection would read 8 instead of 4 if the ruleset asked for one approval and exempted the owner from it. That would score better and protect nothing, so the ruleset here does not do it.
 

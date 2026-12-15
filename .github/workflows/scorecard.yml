@@ -7,6 +7,14 @@
 # rules: nothing but the steps below in that job, no `env` or `defaults`, and a runner from
 # its list. So this file follows the example closely, down to `ubuntu-latest`.
 #
+# One difference is deliberate: the example also runs on every push, and this workflow does
+# not. The action prints the event that started it at the top of its log, and a push event
+# carries the email addresses GitHub has for two accounts: the pusher's and the repository
+# owner's. In a public repository anyone signed in to GitHub can read that log. The events
+# below carry neither. For a fresh result after a change, run the workflow by hand on
+# `main`: Actions → Scorecard supply-chain security → Run workflow.
+# docs/publishing.md has the rest.
+#
 # The second job runs while the repository is private: nothing is published, and the full
 # result is kept with the run as a file (and printed in the job's log).
 name: Scorecard supply-chain security
@@ -17,8 +25,8 @@ on:
   # Keeps the Maintained check up to date.
   schedule:
     - cron: '15 14 * * 0'
-  push:
-    branches: [main]
+  # By hand, on `main`. Not on pushes: see the top of this file.
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
