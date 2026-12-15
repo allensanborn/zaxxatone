@@ -159,11 +159,13 @@ async function keepAwake(on) {
 function safeInsets() {
   const probe = $('#probe');
   const cs = getComputedStyle(probe);
-  return { top: parseFloat(cs.paddingTop) || 0, bottom: parseFloat(cs.paddingBottom) || 0 };
+  const px = (v) => parseFloat(v) || 0;
+  return { top: px(cs.paddingTop), bottom: px(cs.paddingBottom), left: px(cs.paddingLeft), right: px(cs.paddingRight) };
 }
 
 function applyLayout() {
   renderer.anchorLeft = settings.anchor === 'left';
+  renderer.stripSide = settings.strip === 'right' ? 'right' : 'left';
   renderer.insets = safeInsets();
   renderer.resize();
 }
@@ -172,7 +174,7 @@ function applyLayout() {
 
 const MODE_HELP = {
   mic: 'Play your Otamatone (or sing, or whistle). The pitch you play is the height of the ship.',
-  touch: 'No instrument needed: press and slide up and down on the screen, or use the arrow keys, to set the height.',
+  touch: 'No instrument needed: press and slide on the pitch strip at the side of the screen, as you would on the stem of an Otamatone. Anywhere else on the screen works too, and so do the arrow keys.',
   listen: 'Sit back: the ship flies the tune so you can hear it and see where the notes lie.',
 };
 
@@ -733,7 +735,7 @@ function updateHud() {
   const pill = $('#pill');
   if (game.state === 'countin') {
     const first = midiToName(song.notes[0].midi);
-    const text = game.mode === 'mic' ? `Listen: your first note is ${first}` : game.mode === 'touch' ? `First note: ${first}. Press and slide to steer` : `First note: ${first}`;
+    const text = game.mode === 'mic' ? `Listen: your first note is ${first}` : game.mode === 'touch' ? `First note: ${first}. Press and slide on the pitch strip` : `First note: ${first}`;
     if (hudCache.pill !== text) {
       hudCache.pill = text;
       pill.textContent = text;
@@ -803,14 +805,20 @@ function frame(ms) {
 
 // ---- input ------------------------------------------------------------------------
 
+// What a press plays: the pitch at its height on the pitch strip, wherever across the screen it is.
 function pointerMidi(ev) {
   const rect = canvas.getBoundingClientRect();
-  return renderer.midiAt(ev.clientY - rect.top);
+  return renderer.pitchAt(ev.clientY - rect.top);
 }
 
+// One finger plays. While it is down a second one changes nothing: a thumb resting on the
+// edge of a phone must not move the note, nor end it when it lifts.
+let finger = null;
 canvas.addEventListener('pointerdown', (ev) => {
   if (screen !== 'game' || game.mode !== 'touch') return;
   ev.preventDefault();
+  if (finger !== null && finger !== ev.pointerId && game.touch.on) return;
+  finger = ev.pointerId;
   try {
     canvas.setPointerCapture(ev.pointerId);
   } catch {
@@ -819,11 +827,13 @@ canvas.addEventListener('pointerdown', (ev) => {
   game.setTouch(true, pointerMidi(ev));
 });
 canvas.addEventListener('pointermove', (ev) => {
-  if (screen !== 'game' || game.mode !== 'touch' || !game.touch.on) return;
+  if (screen !== 'game' || game.mode !== 'touch' || !game.touch.on || ev.pointerId !== finger) return;
   game.setTouch(true, pointerMidi(ev));
 });
-for (const type of ['pointerup', 'pointercancel']) {
-  canvas.addEventListener(type, () => {
+for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  canvas.addEventListener(type, (ev) => {
+    if (ev.pointerId !== finger) return;
+    finger = null;
     if (game.mode === 'touch') game.setTouch(false);
   });
 }
@@ -842,7 +852,7 @@ document.addEventListener('keydown', (ev) => {
   if (step) {
     ev.preventDefault();
     held.add(ev.key);
-    if (!ev.repeat) game.setTouch(true, Math.round(game.touch.midi) + step);
+    if (!ev.repeat) game.setTouch(true, Math.max(renderer.strip.lo, Math.min(renderer.strip.hi, Math.round(game.touch.midi) + step)));
   } else if (ev.key === ' ') {
     ev.preventDefault();
     held.add(' ');

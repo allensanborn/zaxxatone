@@ -10,6 +10,7 @@
 
 import { TUNE_LIMITS, songFromNotes } from './songs.js';
 import { TOLERANCES } from './scoring.js';
+import { STRIP_SIDES } from './strip.js';
 
 export const STORE_KEY = 'zaxxatone:v1';
 // Keys from the game's earlier names. Read only while nothing is kept under STORE_KEY yet.
@@ -18,7 +19,7 @@ export const OLD_STORE_KEYS = ['pitch-pilot:v1'];
 export const MAX_OWN = 30; // tunes added from MIDI files
 const MAX_BEST = 200; // songs with a best score
 
-export const DEFAULT_SETTINGS = { mode: 'touch', speed: 1, tol: 'normal', guide: 'ping', guideVol: 0.7, metronome: false, anchor: 'centre', offsetMs: 0 };
+export const DEFAULT_SETTINGS = { mode: 'touch', speed: 1, tol: 'normal', guide: 'ping', guideVol: 0.7, metronome: false, anchor: 'centre', strip: 'left', offsetMs: 0 };
 const MODES = ['mic', 'touch', 'listen'];
 const GUIDES = ['ping', 'hold', 'off'];
 const ANCHORS = ['centre', 'left'];
@@ -57,6 +58,7 @@ function cleanSettings(s, defaults) {
     guideVol: within(s.guideVol, 0, 1, defaults.guideVol),
     metronome: typeof s.metronome === 'boolean' ? s.metronome : defaults.metronome,
     anchor: oneOf(s.anchor, ANCHORS, defaults.anchor),
+    strip: oneOf(s.strip, STRIP_SIDES, defaults.strip),
     offsetMs: Math.round(within(s.offsetMs, -250, 250, defaults.offsetMs)),
   };
 }

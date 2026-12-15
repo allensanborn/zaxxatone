@@ -26,7 +26,7 @@ Headphones are best. Without them the game hears its own guide notes through the
 ## Three ways to play
 
 - **Instrument:** the microphone listens, and the pitch you play flies the ship. Any octave counts: an Otamatone set an octave above or below the written tune scores the same.
-- **Touch:** no instrument needed. Press and slide up and down on the screen (or use the arrow keys, with Space to sustain) to set the height. Good for learning how a tune goes.
+- **Touch:** no instrument needed. Press and slide on the pitch strip at the side of the screen, the game's stand-in for the ribbon on an Otamatone's stem. Anywhere else on the screen works too, and so do the arrow keys, with Space to sustain. Good for learning how a tune goes.
 - **Demo:** the ship flies the tune by itself so you can hear it and see where the notes lie.
 
 ## What you see
@@ -36,6 +36,7 @@ Headphones are best. Without them the game hears its own guide notes through the
 - **Arrows** above or below the ship tell you which way to move when you are off, by shape as well as colour.
 - **The engines** are the ship's own answer. The closer you are to the note, the longer and whiter the two flames and the more red, green and gold sparks they throw: full burn in the middle of the tolerance band, about half at its edge, a glimmer when you are far off, and down to an ember with no sparks when nothing is sounding. A ring of sparks marks the moment you lock on to a note. In Instrument mode the engines stay out during the count-in, while the microphone is checked for echo: until that is done the game cannot tell its own sound from yours. On a device set to reduce motion there are fewer sparks, no flicker and no ring.
 - **The trail** is green where you were in tune, amber where you were close, red where you were off.
+- **The pitch strip** at the side of the screen is a ruler of every pitch within reach: the song's range and two semitones past each end. It is as long as the screen allows, so it has a scale of its own, larger than the ship's. The song's notes are marked and named on it, the note that is due is lit in green, as wide as the tolerance, and a marker shows where you are and names the note you are on. Past either end the marker stops, and an arrowhead says which way you have gone. In Touch mode the strip is what you play: the pitch is exactly where your finger is, with no steps between the notes, as on the instrument, and the longer the strip, the easier it is to land on a note. Two things differ from the instrument: up is higher here, as everywhere else on the screen, where an Otamatone's ribbon has its high notes at the head end; and every semitone is the same height, where the ribbon packs the high notes closer together.
 - **The meter** at the bottom shows the note name and how many cents flat or sharp you are.
 - **The results sheet** gives a score, your overall tendency ("you tend to play 30 cents flat") and a strip with one mark per note: colour for how much of the note was in tune, height above or below the line for sharp or flat.
 
@@ -44,7 +45,7 @@ Headphones are best. Without them the game hears its own guide notes through the
 - **Speed** 50 to 100 %, to learn a tune slowly.
 - **Tolerance:** Relaxed (±70 cents), Standard (±45) or Strict (±25).
 - **Guide sound:** short pings at the start of each note, a sustained tone (headphones only, because a held tone reaching the microphone cannot be told from your playing; the game switches itself back to pings if it hears one), or off.
-- **Metronome**, **guide volume**, **ship position** (centre or left, which shows more of what is coming) and a **timing offset** for Bluetooth audio.
+- **Metronome**, **guide volume**, **ship position** (centre or left, which shows more of what is coming), **pitch strip** (at the left or the right edge) and a **timing offset** for Bluetooth audio.
 - **Sound check** shows what the microphone hears, as a note name and cents, before you start.
 
 ## How it works
@@ -120,9 +121,9 @@ npm run e2e:quick  # browser checks that do not depend on timing (under a minute
 npm run e2e        # every end-to-end check, flying whole songs in real time (about ten minutes)
 ```
 
-`npm test` covers pitch detection, tracking, scoring, the songs, MIDI import, stored data, the engine feedback, and the opening and letting go of the microphone (against a stand-in for the browser). `tests/properties.test.js` uses [fast-check](https://fast-check.dev) to feed the MIDI reader, the stored-data check and the song builder thousands of made-up inputs (well-formed, damaged and plain random) and holds every result to the limits.
+`npm test` covers pitch detection, tracking, scoring, the songs, MIDI import, stored data, the engine feedback, the pitch strip, and the opening and letting go of the microphone (against a stand-in for the browser). `tests/properties.test.js` uses [fast-check](https://fast-check.dev) to feed the MIDI reader, the stored-data check and the song builder thousands of made-up inputs (well-formed, damaged and plain random) and holds every result to the limits.
 
-`npm run e2e` flies whole songs with a synthetic player fed in where the microphone would be: in tune, flat, sharp, an octave out, wrong notes, silent, late, in a noisy room, and with the game's own sound echoed back into the "microphone". It also clicks through the screens at phone, tablet and laptop sizes, plays by touch and keyboard, pauses and resumes, tries a missing and a refused microphone, runs a real `getUserMedia` stream from Chromium's fake capture device and watches the stream itself to see the microphone let go (on leaving the sound check by its button, by another sheet opening over it or by the page being hidden; on going back to the song list; when the page is hidden in mid-flight; 20 seconds into a pause; 20 seconds after a flight), pauses and resumes such a flight each of those ways and checks that the tune goes on from the beat it stopped at, adds tunes from MIDI files through the file picker and flies them, gives the file picker damaged and hostile files, starts the page on damaged and hostile stored data, tries to break the content security policy from inside the page, runs the two-file build inside a sandboxed frame, and flies at set distances from the note to see the engines answer.
+`npm run e2e` flies whole songs with a synthetic player fed in where the microphone would be: in tune, flat, sharp, an octave out, wrong notes, silent, late, in a noisy room, and with the game's own sound echoed back into the "microphone". It also clicks through the screens at phone, tablet and laptop sizes, plays by touch and keyboard, presses and slides on the pitch strip at three screen sizes, pauses and resumes, tries a missing and a refused microphone, runs a real `getUserMedia` stream from Chromium's fake capture device and watches the stream itself to see the microphone let go (on leaving the sound check by its button, by another sheet opening over it or by the page being hidden; on going back to the song list; when the page is hidden in mid-flight; 20 seconds into a pause; 20 seconds after a flight), pauses and resumes such a flight each of those ways and checks that the tune goes on from the beat it stopped at, adds tunes from MIDI files through the file picker and flies them, gives the file picker damaged and hostile files, starts the page on damaged and hostile stored data, tries to break the content security policy from inside the page, runs the two-file build inside a sandboxed frame, and flies at set distances from the note to see the engines answer.
 
 The end-to-end checks steer the game through a handle, `window.__zx`, which the page only sets up in a browser that is under automation (`navigator.webdriver`). It is not there for a player.
 
@@ -132,7 +133,7 @@ The end-to-end checks steer the game through a handle, `window.__zx`, which the 
 
 Source layout:
 
-- `src/pitch.js`, `src/tracker.js`, `src/scoring.js`, `src/songs.js`, `src/midi.js`, `src/store.js` (the check on stored data), `src/fx.js` (engine level and sparks): the logic, free of browser APIs and covered by `tests/`.
+- `src/pitch.js`, `src/tracker.js`, `src/scoring.js`, `src/songs.js`, `src/midi.js`, `src/store.js` (the check on stored data), `src/fx.js` (engine level and sparks), `src/strip.js` (what the pitch strip covers, marks and names): the logic, free of browser APIs and covered by `tests/`.
 - `src/audio.js` (synth and scheduler), `src/mic.js` (microphone), `src/game.js` (one flight, from count-in to results).
 - `src/world.js`, `src/sprites.js`, `src/render.js`: scenery, sprites and drawing.
 - `src/main.js`, `src/styles.css`, `src/index.template.html`: screens and wiring.

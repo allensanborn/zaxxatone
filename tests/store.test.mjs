@@ -30,10 +30,10 @@ test('nothing stored, or something that is not an object, gives the defaults', (
 });
 
 test('settings: only values of the right kind and size come through', () => {
-  const good = { mode: 'listen', speed: 0.75, tol: 'tight', guide: 'hold', guideVol: 0.3, metronome: true, anchor: 'left', offsetMs: -120 };
+  const good = { mode: 'listen', speed: 0.75, tol: 'tight', guide: 'hold', guideVol: 0.3, metronome: true, anchor: 'left', strip: 'right', offsetMs: -120 };
   assert.deepEqual(cleanStore({ settings: good }).settings, good);
 
-  const s = cleanStore({ settings: { mode: 'root', speed: 0, tol: 'none', guide: '<b>', guideVol: 1000, metronome: 'yes', anchor: 7, offsetMs: 1e9, extra: 'kept out' } }).settings;
+  const s = cleanStore({ settings: { mode: 'root', speed: 0, tol: 'none', guide: '<b>', guideVol: 1000, metronome: 'yes', anchor: 7, strip: 'top', offsetMs: 1e9, extra: 'kept out' } }).settings;
   assert.deepEqual(s, { ...DEFAULT_SETTINGS, speed: 0.5, guideVol: 1, offsetMs: 250 });
   assert.equal(cleanStore({ settings: { speed: -3, guideVol: -1, offsetMs: -1e9 } }).settings.speed, 0.5);
   assert.equal(cleanStore({ settings: { guideVol: -1 } }).settings.guideVol, 0);
@@ -186,7 +186,7 @@ test('stored tunes: no more than the limit, no id twice, and titles are tidied',
 
 test('cleaning is settled: what comes out goes back in unchanged', () => {
   const raw = {
-    settings: { mode: 'mic', speed: 0.6, tol: 'wide', guide: 'off', guideVol: 0.25, metronome: true, anchor: 'left', offsetMs: 40 },
+    settings: { mode: 'mic', speed: 0.6, tol: 'wide', guide: 'off', guideVol: 0.25, metronome: true, anchor: 'left', strip: 'right', offsetMs: 40 },
     best: { 'warm-up': { mic: { acc: 0.8, stars: 2 } }, 'my-a': { touch: { acc: 1, stars: 3 } } },
     custom: [tune('my-a'), tune('my-b', { beatsPerBar: 3, pickup: 1 })],
   };

@@ -23,7 +23,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import { builtInSongs } from '../../src/songs.js';
 import { encodeWav, renderTone } from '../../tools/signals.mjs';
-import { midiToFreq } from '../../src/pitch.js';
+import { midiToFreq, midiToName } from '../../src/pitch.js';
 import { renderPerformance, toBase64 } from './perform.mjs';
 import { writeMidi } from '../../tools/midifile.mjs';
 
@@ -525,7 +525,7 @@ async function flowTouch() {
         let best = 0;
         let err = 1e9;
         for (let y = 0; y <= h; y += 0.5) {
-          const e = Math.abs(r.midiAt(y) - m);
+          const e = Math.abs(r.pitchAt(y) - m);
           if (e < err) {
             err = e;
             best = y;
@@ -569,6 +569,218 @@ async function flowTouch() {
     out.push(['touch: no console errors', s.problems.length === 0, s.problems.join(' | ')]);
   } finally {
     await s.browser.close();
+  }
+  return out;
+}
+
+// The pitch strip: there whenever a song is being flown, as long as the screen allows, and in
+// Touch mode the thing to press and slide on.
+async function flowStrip() {
+  const out = [];
+  const song = songById(JBC);
+  const pitches = [...new Set(song.notes.map((n) => n.midi))].sort((a, b) => a - b);
+  const look = (page) =>
+    page.evaluate(() => {
+      const z = window.__zx;
+      const r = z.renderer;
+      const d = r.dpr;
+      const s = r.strip;
+      const m = r._meterBox();
+      return {
+        rect: r.stripRect(),
+        lo: s.lo,
+        hi: s.hi,
+        named: s.marks.filter((k) => k.name).map((k) => k.midi),
+        at: r.stripAt,
+        top: r.top / d,
+        bottomEdge: (r.H - r.bottom) / d,
+        meter: { x: m.x / d, y: m.y / d, w: m.w / d, h: m.h / d },
+        vw: window.innerWidth,
+        vh: window.innerHeight,
+        shipSemi: r.semi / d,
+        semi: s.semi / d,
+        ship: z.game.shipMidi,
+        voiced: z.game.voiced,
+        touch: { ...z.game.touch },
+        yOf: Object.fromEntries(s.marks.map((k) => [k.midi, (s.y + (s.hi + 0.5 - k.midi) * s.semi) / d])),
+      };
+    });
+  // The colour of the canvas in the middle of the marker, with the colour the marker has at
+  // that moment. Asked once a page: a canvas that is read back again and again makes Chromium
+  // warn in the console.
+  const pixelAtMarker = (page) =>
+    page.evaluate(() => {
+      const r = window.__zx.renderer;
+      const at = r.stripAt;
+      if (!at || !r.strip) return null;
+      const px = Math.round(r.strip.x + r.strip.w / 2);
+      const py = Math.round(at.y * r.dpr);
+      return { seen: [...r.ctx.getImageData(px, py, 1, 1).data].slice(0, 3), color: at.color };
+    });
+  const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  const near = (a, b) => !!a && !!b && a.every((v, i) => Math.abs(v - b[i]) <= 48);
+  const apart = (a, b) => a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+  // the room the strip has: from under the bar at the top to the bottom of the screen, or to
+  // the tuning meter where that reaches across to the strip's edge
+  const room = (v, r) => {
+    const beside = r.x + r.w + 8 <= v.meter.x || r.x >= v.meter.x + v.meter.w + 8;
+    return (beside ? v.bottomEdge : v.meter.y - 8) - (v.top + 8);
+  };
+
+  for (const [tag, width, height, side] of [
+    ['small phone', 360, 640, 'left'],
+    ['phone on its side', 844, 390, 'right'],
+    ['laptop', 1280, 800, 'left'],
+  ]) {
+    const s = await open({ viewport: { width, height }, touch: width < 900 });
+    try {
+      const { page } = s;
+      if (side === 'right') {
+        await page.click('#options summary');
+        await page.click('[data-opt="strip"][data-val="right"]');
+      }
+      await page.click('#modes button[data-mode="touch"]');
+      await page.click(`button.song[data-id="${song.id}"]`);
+      await page.waitForFunction(() => window.__zx.game.state === 'playing', null, { timeout: 20000 });
+      let v = await look(page);
+      const r = v.rect || { x: -1, y: -1, w: 0, h: 0 };
+      out.push([`strip, ${tag}: it is there, a finger wide, at the ${side} edge`, r.w >= 40 && r.h >= 120 && (side === 'left' ? r.x >= 0 && r.x <= 12 : r.x + r.w <= v.vw && r.x + r.w >= v.vw - 12), JSON.stringify(v.rect)]);
+      out.push([`strip, ${tag}: clear of the bar at the top and of the tuning meter, and on the screen`, r.y >= v.top && r.y + r.h <= v.bottomEdge + 0.5 && r.y + r.h <= v.vh && apart(r, v.meter), `${r.y} to ${r.y + r.h}, bar to ${v.top}, meter ${JSON.stringify(v.meter)}`]);
+      const have = room(v, r);
+      out.push([
+        `strip, ${tag}: it is as long as the screen allows, or a finger-width to the semitone`,
+        (Math.abs(r.h - have) <= 2 || Math.abs(v.semi - 56) < 0.01) && r.h <= have + 1,
+        `${r.h.toFixed(0)} px of ${have.toFixed(0)}, ${v.semi.toFixed(1)} px a semitone`,
+      ]);
+      out.push([`strip, ${tag}: a semitone is taller on it than in the ship's flight`, v.semi > v.shipSemi, `${v.semi.toFixed(1)} against ${v.shipSemi.toFixed(1)} px`]);
+      out.push([`strip, ${tag}: it runs past the song's lowest and highest notes`, v.lo < pitches[0] && v.hi > pitches[pitches.length - 1], `${v.lo} to ${v.hi}`]);
+      out.push([`strip, ${tag}: the song's lowest and highest notes are named on it`, v.named.includes(pitches[0]) && v.named.includes(pitches[pitches.length - 1]), v.named.join(' ')]);
+
+      // press on the strip where a note of the song is marked
+      const x = r.x + r.w / 2;
+      const note = pitches[1];
+      await page.mouse.move(x, v.yOf[note]);
+      await page.mouse.down();
+      await sleep(300);
+      v = await look(page);
+      out.push([`strip, ${tag}: pressing a mark plays that note`, v.touch.on && Math.abs(v.touch.midi - note) < 0.08, `${v.touch.midi.toFixed(3)} for ${note}`]);
+      out.push([
+        `strip, ${tag}: the marker stands at the pitch being played, and names it`,
+        !!v.at && v.at.live && v.at.over === 0 && Math.abs(v.at.midi - note) < 0.08 && Math.abs(v.at.y - v.yOf[note]) < 1.5 && v.at.name === midiToName(note),
+        JSON.stringify(v.at),
+      ]);
+      const pixel = await pixelAtMarker(page);
+      out.push([`strip, ${tag}: what is drawn there is the marker`, !!pixel && near(pixel.seen, rgb(pixel.color)), pixel ? `${pixel.seen} for ${pixel.color}` : 'no marker']);
+      await page.waitForFunction((want) => Math.abs(window.__zx.game.shipMidi - want) < 0.15, note, { timeout: 3000 }).catch(() => {});
+      v = await look(page);
+      out.push([`strip, ${tag}: and the ship flies at that pitch`, Math.abs(v.ship - note) < 0.15, `${v.ship.toFixed(3)} for ${note}`]);
+
+      // a second finger, while the first is down, changes nothing
+      const second = (type, y) =>
+        page.evaluate(
+          ([type, x, y]) => document.querySelector('#stage').dispatchEvent(new PointerEvent(type, { pointerId: 77, pointerType: 'touch', clientX: x, clientY: y, bubbles: true, cancelable: true })),
+          [type, x + 60, y],
+        );
+      await second('pointerdown', v.yOf[pitches[pitches.length - 1]]);
+      await second('pointermove', v.yOf[pitches[pitches.length - 1]] - 5);
+      let w = await look(page);
+      const unmoved = w.touch.on && Math.abs(w.touch.midi - note) < 0.08;
+      await second('pointerup', v.yOf[pitches[pitches.length - 1]]);
+      w = await look(page);
+      out.push([`strip, ${tag}: a second finger neither moves the note nor ends it`, unmoved && w.touch.on && Math.abs(w.touch.midi - note) < 0.08, `${w.touch.on} ${w.touch.midi.toFixed(3)}`]);
+
+      // slide: the pitch follows the finger with no steps, and stops at the end of the strip
+      const between = (v.yOf[pitches[1]] + v.yOf[pitches[2]]) / 2;
+      await page.mouse.move(x, between, { steps: 4 });
+      await sleep(120);
+      w = await look(page);
+      const want = (pitches[1] + pitches[2]) / 2;
+      out.push([`strip, ${tag}: between two marks the pitch is between them`, Math.abs(w.touch.midi - want) < 0.08, `${w.touch.midi.toFixed(3)} for ${want}`]);
+      await page.mouse.move(x, 1, { steps: 6 });
+      await sleep(200);
+      w = await look(page);
+      out.push([`strip, ${tag}: sliding off the top plays the top of the strip and no higher`, w.touch.on && Math.abs(w.touch.midi - (w.hi + 0.5)) < 0.01, `${w.touch.midi}`]);
+      await page.mouse.up();
+      await sleep(200);
+      w = await look(page);
+      out.push([`strip, ${tag}: letting go ends the note, and the marker dims where it was`, w.touch.on === false && !!w.at && w.at.live === false, JSON.stringify({ touch: w.touch, at: w.at })]);
+
+      // a press anywhere else plays the pitch at that height on the strip
+      await page.mouse.move(v.vw / 2, v.yOf[pitches[2]]);
+      await page.mouse.down();
+      await sleep(150);
+      w = await look(page);
+      out.push([`strip, ${tag}: a press in the middle of the screen plays the pitch the strip has at that height`, w.touch.on && Math.abs(w.touch.midi - pitches[2]) < 0.08, `${w.touch.midi.toFixed(3)} for ${pitches[2]}`]);
+      await page.mouse.up();
+
+      // the arrow keys stay on the strip too
+      for (let i = 0; i < 30; i++) await page.keyboard.press('ArrowDown');
+      w = await look(page);
+      out.push([`strip, ${tag}: the arrow keys stop at its lowest mark`, w.touch.midi === w.lo, `${w.touch.midi} for ${w.lo}`]);
+      out.push([`strip, ${tag}: no console errors`, s.problems.length === 0, s.problems.join(' | ')]);
+      if (wantShots) await page.screenshot({ path: path.join(work, 'shots', `strip-${tag.replace(/ /g, '-')}.png`) });
+
+      if (side === 'right') {
+        await page.reload();
+        await page.waitForFunction(() => window.__zx && window.__zx.songs.length > 0);
+        await page.click('#modes button[data-mode="listen"]');
+        await page.click(`button.song[data-id="${song.id}"]`);
+        await page.waitForFunction(() => window.__zx.game.state === 'playing', null, { timeout: 20000 });
+        const again = await look(page);
+        out.push([`strip, ${tag}: the side chosen is remembered`, !!again.rect && again.rect.x + again.rect.w >= again.vw - 12, JSON.stringify(again.rect)]);
+      }
+    } finally {
+      await s.browser.close();
+    }
+  }
+
+  // Demo mode: nobody presses anything, and the marker follows the tune.
+  {
+    const s = await open({ viewport: { width: 900, height: 600 } });
+    try {
+      const { page } = s;
+      await page.click('#modes button[data-mode="listen"]');
+      await page.click(`button.song[data-id="${song.id}"]`);
+      await page.waitForFunction(() => window.__zx.game.state === 'playing' && window.__zx.game.voiced, null, { timeout: 20000 });
+      let ok = 0;
+      let seen = 0;
+      const notes = new Set();
+      // the chorus stays on one note for its first bars: keep looking until the tune has moved
+      for (let i = 0; i < 130 && (i < 40 || notes.size < 2); i++) {
+        const v = await look(page);
+        if (v.voiced && v.at) {
+          seen++;
+          const where = v.rect.y + (v.hi + 0.5 - v.at.midi) * v.semi;
+          if (v.at.live && Math.abs(v.at.midi - v.ship) < 0.6 && Math.abs(v.at.y - where) < 1.5) ok++;
+          notes.add(v.at.name);
+        }
+        await sleep(90);
+      }
+      out.push(['strip, demo: the marker follows the tune', seen >= 15 && ok >= seen * 0.9, `${ok} of ${seen} looks`]);
+      out.push(['strip, demo: and names more than one note as the tune moves', notes.size >= 2, [...notes].join(' ')]);
+
+      // a tune four octaves wide: the strip still fits, and its names do not run together
+      const wide = await page.evaluate(() => {
+        const z = window.__zx;
+        const tune = JSON.parse(JSON.stringify(z.game.song));
+        tune.id = 'wide';
+        tune.notes.forEach((n, i) => (n.midi = 36 + ((i * 7) % 49)));
+        tune.minMidi = 36;
+        tune.maxMidi = 84;
+        z.startSong(tune, 'listen');
+        return true;
+      });
+      await page.waitForFunction(() => window.__zx.game.state === 'playing', null, { timeout: 20000 });
+      const v = await look(page);
+      const r = v.rect || { x: -1, y: -1, w: 0, h: 0 };
+      const gaps = v.named.slice(1).map((m, i) => (m - v.named[i]) * v.semi);
+      out.push(['strip, a four-octave tune: the strip still fits under the bar, on the screen and clear of the meter', wide && r.h >= 120 && r.y >= v.top && r.y + r.h <= v.bottomEdge + 0.5 && apart(r, v.meter), JSON.stringify(v.rect)]);
+      out.push(['strip, a four-octave tune: names keep their distance', v.named.length >= 3 && gaps.every((g) => g >= 13), `${v.named.length} names, closest ${Math.min(...gaps).toFixed(1)} px`]);
+      out.push(['strip, demo: no console errors', s.problems.length === 0, s.problems.join(' | ')]);
+      if (wantShots) await page.screenshot({ path: path.join(work, 'shots', 'strip-wide.png') });
+    } finally {
+      await s.browser.close();
+    }
   }
   return out;
 }
@@ -1237,7 +1449,7 @@ function seedHostileStore() {
     ...extra,
   });
   const text = JSON.stringify({
-    settings: { mode: 'touch', speed: 1e9, tol: 'none', guide: 7, guideVol: 50, metronome: 'yes', anchor: null, offsetMs: 1e6 },
+    settings: { mode: 'touch', speed: 1e9, tol: 'none', guide: 7, guideVol: 50, metronome: 'yes', anchor: null, strip: 'sideways', offsetMs: 1e6 },
     best: {
       'warm-up': { touch: { acc: 0.5, stars: 99 } },
       'silent-night': { touch: { acc: 0.8, stars: 2 } },
@@ -1331,7 +1543,7 @@ async function flowStoredData() {
     const st = seen.settings;
     out.push([
       'stored data: options out of range are brought back in',
-      st.speed === 1 && st.tol === 'normal' && st.guide === 'ping' && st.guideVol === 1 && st.metronome === false && st.anchor === 'centre' && st.offsetMs === 250,
+      st.speed === 1 && st.tol === 'normal' && st.guide === 'ping' && st.guideVol === 1 && st.metronome === false && st.anchor === 'centre' && st.strip === 'left' && st.offsetMs === 250,
       JSON.stringify(st),
     ]);
     out.push(['stored data: a "__proto__" entry reaches nothing', seen.polluted.every((t) => t === 'undefined'), seen.polluted.join(' ')]);
@@ -1612,6 +1824,7 @@ const FLOWS = [
   ['embedded', flowEmbedded],
   ['menu', flowMenu],
   ['touch', flowTouch],
+  ['strip', flowStrip],
   ['keyboard-pause', flowKeyboardPause],
   ['listen', flowDemo],
   ['mic-refused', flowMicRefused],

@@ -12,6 +12,7 @@ import { midiToName } from './pitch.js';
 import { ST_NONE, ST_SILENT, ST_IN, ST_NEAR, ST_OFF } from './scoring.js';
 import { countInBeats, isDownbeat } from './audio.js';
 import { pitchGlow, Sparks, SPARK_COLORS, STAR } from './fx.js';
+import { STRIP_MAX_SEMI, stripRange, stripFit, stripMarks, stripSpot, stripPitch } from './strip.js';
 
 export const COLORS = {
   in: '#5cf2a4',
@@ -54,7 +55,8 @@ export class Renderer {
     this.sprites = sprites;
     this.world = new World(7);
     this.anchorLeft = false;
-    this.insets = { top: 0, bottom: 0 }; // CSS pixels kept clear for the HUD
+    this.insets = { top: 0, bottom: 0, left: 0, right: 0 }; // CSS pixels kept clear: the HUD's, and the screen's own edges
+    this.stripSide = 'left'; // the edge of the screen the pitch strip stands at
     this.song = undefined;
     this.tol = 45;
     this.minMidi = 60;
@@ -90,12 +92,12 @@ export class Renderer {
     const cssH = Math.max(200, this.canvas.clientHeight || window.innerHeight);
     const W = Math.round(cssW * dpr);
     const H = Math.round(cssH * dpr);
-    if (W === this.W && H === this.H && dpr === this.dpr && this._anchor === this.anchorLeft && this._insetKey === `${this.insets.top}/${this.insets.bottom}`) return false;
+    const layout = [this.anchorLeft, this.stripSide, this.insets.top, this.insets.bottom, this.insets.left || 0, this.insets.right || 0].join('/');
+    if (W === this.W && H === this.H && dpr === this.dpr && this._layout === layout) return false;
     this.W = W;
     this.H = H;
     this.dpr = dpr;
-    this._anchor = this.anchorLeft;
-    this._insetKey = `${this.insets.top}/${this.insets.bottom}`;
+    this._layout = layout;
     this.canvas.width = W;
     this.canvas.height = H;
 
@@ -152,6 +154,7 @@ export class Renderer {
     this.tpb = clamp(ahead / 4.2, 1.2, 2); // tiles per beat
     this.dxMax = Math.min((W - cx) / hw, cy / qh) + 2;
     this.dxMin = Math.max(-cx / hw, -(this.H - cy + this.zTop) / qh) - 2;
+    this._stripLayout();
   }
 
   zOf(midi) {
@@ -370,7 +373,10 @@ export class Renderer {
     this._lamps(1);
     this._scenery(this.frontList, f.time);
     this._snow(f);
-    if (f.showMeter) this._meter(f);
+    if (f.showMeter) {
+      this._strip(f);
+      this._meter(f);
+    }
   }
 
   _ground(f) {
@@ -1123,13 +1129,210 @@ export class Renderer {
     ctx.fill();
   }
 
-  // Tuning meter at the bottom: how many cents off, and which way to move.
-  _meter(f) {
-    const { ctx, W, H, dpr } = this;
+  // ---- the pitch strip (see strip.js) ------------------------------------------------------
+
+  // Where the strip stands, what is marked on it, and the part of its picture that does not
+  // change from frame to frame: the keys, the marks and the names. Worked out again whenever
+  // the song or the size of the screen changes.
+  _stripLayout() {
+    const { W, H, dpr } = this;
+    const range = stripRange(this.minMidi, this.maxMidi);
+    const w = Math.round(46 * dpr);
+    const gap = Math.round(8 * dpr);
+    const right = this.stripSide === 'right';
+    const x = right ? W - Math.round((this.insets.right || 0) * dpr) - gap - w : Math.round((this.insets.left || 0) * dpr) + gap;
+    // As long as the screen allows, like the ribbon it stands in for: from under the bar at
+    // the top to the bottom of the screen, or to the tuning meter where that is in the way.
+    // It has a scale of its own for that reason: the ship's altitude has to share the height
+    // of the screen with the ground and the view ahead, and the strip does not.
+    const meter = this._meterBox();
+    const beside = x + w + gap <= meter.x || x >= meter.x + meter.w + gap;
+    const top = this.top + gap;
+    const bottom = beside ? H - this.bottom : meter.y - gap;
+    const fit = stripFit(bottom - top, range.hi - range.lo + 1, STRIP_MAX_SEMI * dpr);
+    const semi = fit.semi;
+    const h = Math.round(fit.length);
+    const y0 = Math.round(top + (bottom - top - h) / 2);
+    // names grow a little with the keys, so a long strip on a big screen is not all small print
+    const nameSize = clamp(semi * 0.26, 10 * dpr, 13 * dpr);
+    const marks = stripMarks({ lo: range.lo, hi: range.hi, pitches: this.pitches, semiPx: semi, labelPx: nameSize + 3 * dpr });
+    this.strip = { x, y: y0, w, h, semi, lo: range.lo, hi: range.hi, marks };
+    this.stripArt = null;
+    this.stripAt = null;
+    if (h < 40 * dpr) return; // no room for a strip worth having
+
+    const art = document.createElement('canvas');
+    art.width = w;
+    art.height = h;
+    const c = art.getContext('2d');
+    const yOf = (midi) => (range.hi + 0.5 - midi) * semi;
+    c.fillStyle = 'rgba(8,13,32,0.82)';
+    c.fillRect(0, 0, w, h);
+    // the keys: a band to a semitone, the piano's black keys darker, the song's notes lit
+    for (const m of marks) {
+      const my = yOf(m.midi);
+      if (m.sharp) {
+        c.fillStyle = 'rgba(0,0,0,0.36)';
+        c.fillRect(0, my - semi / 2, w, semi);
+      }
+      if (m.used) {
+        c.fillStyle = 'rgba(150,190,255,0.22)';
+        c.fillRect(0, my - semi / 2, w, semi);
+      }
+      c.fillStyle = 'rgba(150,185,255,0.13)';
+      c.fillRect(0, Math.round(my + semi / 2), w, dpr);
+    }
+    // the marks, on the edge that faces the play field, and the names beside them
+    const font = 'ui-rounded, system-ui, -apple-system, "Segoe UI", sans-serif';
+    const long = 9 * dpr;
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    for (const m of marks) {
+      const my = yOf(m.midi);
+      const len = m.used ? long : 5 * dpr;
+      const thick = m.used ? 2 * dpr : dpr;
+      c.fillStyle = m.used ? 'rgba(255,255,255,0.92)' : 'rgba(170,190,225,0.5)';
+      c.fillRect(right ? 0 : w - len, Math.round(my - thick / 2), len, thick);
+      if (m.name) {
+        c.font = `${m.used ? 700 : 600} ${nameSize}px ${font}`;
+        c.fillStyle = m.used ? '#ffffff' : 'rgba(170,190,225,0.85)';
+        c.fillText(m.name, right ? (w + long) / 2 : (w - long) / 2, my + dpr / 2);
+      }
+    }
+    this.stripArt = art;
+  }
+
+  // The strip's place on the canvas in CSS pixels, or null when there is no room for one.
+  stripRect() {
+    const s = this.strip;
+    if (!s || !this.stripArt) return null;
+    const d = this.dpr;
+    return { x: s.x / d, y: s.y / d, w: s.w / d, h: s.h / d };
+  }
+
+  // The pitch that a press at CSS y-coordinate `clientY` (relative to the canvas) plays: the
+  // one at that height on the strip, wherever across the screen the press is. The strip has
+  // no frets, so the pitch is exactly where the finger is; a press past an end of the strip
+  // plays that end. With no room for a strip, the height stands for the ship's altitude.
+  pitchAt(clientY) {
+    const s = this.strip;
+    if (!s || !this.stripArt) return this.midiAt(clientY);
+    return stripPitch(s.hi + 0.5 - (clientY * this.dpr - s.y) / s.semi, s);
+  }
+
+  // Where the tuning meter stands, in device pixels.
+  _meterBox() {
+    const { W, H, dpr } = this;
     const w = Math.min(W - 24 * dpr, 380 * dpr);
     const h = 62 * dpr;
-    const x = Math.round((W - w) / 2);
-    const y = H - h - this.bottom;
+    return { x: Math.round((W - w) / 2), y: H - h - this.bottom, w, h };
+  }
+
+  // The strip itself: every pitch within reach, the note that is due, and where you are.
+  _strip(f) {
+    const s = this.strip;
+    const art = this.stripArt;
+    this.stripAt = null;
+    if (!art) return;
+    const { ctx, dpr } = this;
+    const { x, y, w, h } = s;
+    const right = this.stripSide === 'right';
+    const r = Math.min(13 * dpr, w / 2);
+    const yOf = (midi) => y + (s.hi + 0.5 - midi) * s.semi;
+    const song = this.song;
+    const target = song ? song.notes[clamp(f.targetIdx || 0, 0, song.notes.length - 1)] : null;
+
+    ctx.save();
+    roundRect(ctx, x, y, w, h, r);
+    ctx.clip();
+    ctx.drawImage(art, x, y);
+    if (target) {
+      // the note that is due, as wide as "in tune" is
+      const ty = yOf(target.midi);
+      const tp = Math.max(2.5 * dpr, (s.semi * this.tol) / 100);
+      ctx.fillStyle = 'rgba(92,242,164,0.36)';
+      ctx.fillRect(x, ty - tp, w, tp * 2);
+      ctx.fillStyle = 'rgba(92,242,164,0.95)';
+      ctx.fillRect(x, Math.round(ty - tp), w, dpr);
+      ctx.fillRect(x, Math.round(ty + tp) - dpr, w, dpr);
+    }
+    ctx.restore();
+    // in Touch mode the strip is the instrument: a brighter rim says "press here"
+    ctx.strokeStyle = f.mode === 'touch' ? 'rgba(168,200,255,0.62)' : 'rgba(150,185,255,0.28)';
+    ctx.lineWidth = f.mode === 'touch' ? 1.5 * dpr : dpr;
+    roundRect(ctx, x + dpr / 2, y + dpr / 2, w - dpr, h - dpr, r);
+    ctx.stroke();
+
+    // where you are: a bar across the strip, with a pointer on the side of the play field
+    const spot = stripSpot(f.shipMidi, s);
+    if (!spot) return;
+    const live = !!f.voiced;
+    const st = f.frameState;
+    const off = Math.abs(f.cents);
+    const judged = st === ST_NONE || st === ST_SILENT ? (target && Number.isFinite(off) ? (off <= this.tol ? ST_IN : off <= this.tol * 2 ? ST_NEAR : ST_OFF) : ST_NONE) : st;
+    const colr = live ? stateColor(judged) : COLORS.idle;
+    const my = clamp(yOf(spot.midi), y + 4 * dpr, y + h - 4 * dpr);
+    if (live) {
+      ctx.globalAlpha = 0.28;
+      ctx.fillStyle = colr;
+      roundRect(ctx, x - 4 * dpr, my - 8 * dpr, w + 8 * dpr, 16 * dpr, 8 * dpr);
+      ctx.fill();
+    }
+    ctx.globalAlpha = live ? 1 : 0.5;
+    ctx.fillStyle = colr;
+    ctx.strokeStyle = 'rgba(5,10,28,0.9)';
+    ctx.lineWidth = 1.5 * dpr;
+    roundRect(ctx, x - 2 * dpr, my - 3.5 * dpr, w + 4 * dpr, 7 * dpr, 3.5 * dpr);
+    ctx.fill();
+    ctx.stroke();
+    const ax = right ? x - 3 * dpr : x + w + 3 * dpr;
+    const dir = right ? -1 : 1;
+    ctx.beginPath();
+    ctx.moveTo(ax + dir * 9 * dpr, my);
+    ctx.lineTo(ax, my - 6 * dpr);
+    ctx.lineTo(ax, my + 6 * dpr);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    if (spot.over) {
+      // past the end of the strip: an arrowhead beyond the end says which way you have gone
+      const ey = spot.over > 0 ? y - 4 * dpr : y + h + 4 * dpr;
+      const up = spot.over > 0 ? -1 : 1;
+      ctx.beginPath();
+      ctx.moveTo(x + w / 2, ey + up * 8 * dpr);
+      ctx.lineTo(x + w / 2 - 7 * dpr, ey);
+      ctx.lineTo(x + w / 2 + 7 * dpr, ey);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    let name = '';
+    if (live) {
+      // the name of the note you are on, beside the pointer (the bar hides the one under it)
+      name = midiToName(spot.over ? f.shipMidi : spot.midi);
+      ctx.font = `800 ${11 * dpr}px ui-rounded, system-ui, -apple-system, "Segoe UI", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const tw = ctx.measureText(name).width + 12 * dpr;
+      const th = 19 * dpr;
+      const tx = right ? ax - 13 * dpr - tw : ax + 13 * dpr;
+      roundRect(ctx, tx, my - th / 2, tw, th, 6 * dpr);
+      ctx.fillStyle = 'rgba(8,13,32,0.88)';
+      ctx.fill();
+      ctx.strokeStyle = colr;
+      ctx.lineWidth = 1.5 * dpr;
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(name, tx + tw / 2, my + dpr / 2);
+    }
+    this.stripAt = { midi: spot.midi, over: spot.over, y: my / dpr, live, color: colr, name };
+  }
+
+  // Tuning meter at the bottom: how many cents off, and which way to move.
+  _meter(f) {
+    const { ctx, dpr } = this;
+    const { x, y, w, h } = this._meterBox();
     ctx.fillStyle = 'rgba(8,13,32,0.78)';
     roundRect(ctx, x, y, w, h, 14 * dpr);
     ctx.fill();
