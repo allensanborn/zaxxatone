@@ -178,6 +178,12 @@ export class Game {
     this.onEvent('resume');
   }
 
+  // True while the microphone is still being checked for echo (during the count-in): until
+  // then the game cannot tell the player's sound from its own.
+  get checking() {
+    return !!(this._calib && !this._calib.done);
+  }
+
   // Touch / keyboard instrument. midi may be fractional.
   setTouch(on, midi) {
     this.touch.on = on;
@@ -283,14 +289,10 @@ export class Game {
     if (tk.display !== null) this.shipMidi = tk.display;
 
     let st = ST_NONE;
-    if (this.state === 'playing' && beatJ >= 0) {
-      st = this.scorer.frame(beatJ, dt, tk.voiced, tk.midi);
-      this.frameState = st;
-      this.cents = this.scorer.lastCents;
-    } else {
-      this.frameState = ST_NONE;
-      this.cents = tk.voiced ? (tk.midi - target) * 100 : 0;
-    }
+    if (this.state === 'playing' && beatJ >= 0) st = this.scorer.frame(beatJ, dt, tk.voiced, tk.midi);
+    this.frameState = st;
+    // With no note due (the count-in, a rest) the reading is against the note coming up.
+    this.cents = st !== ST_NONE ? this.scorer.lastCents : tk.voiced ? (tk.midi - target) * 100 : 0;
     this._pushTrail(beatJ, tk.voiced ? tk.display : null, st);
   }
 
@@ -335,14 +337,10 @@ export class Game {
     const cur = this.shipMidi ?? t.midi;
     this.shipMidi = cur + (t.midi - cur) * (1 - Math.exp(-dt / 0.02));
     let st = ST_NONE;
-    if (this.state === 'playing') {
-      st = this.scorer.frame(beat, dt, t.on, t.midi);
-      this.frameState = st;
-      this.cents = this.scorer.lastCents;
-    } else {
-      this.frameState = ST_NONE;
-      this.cents = t.on ? (t.midi - this.song.notes[0].midi) * 100 : 0;
-    }
+    if (this.state === 'playing') st = this.scorer.frame(beat, dt, t.on, t.midi);
+    this.frameState = st;
+    // With no note due (the count-in, a rest) the reading is against the note coming up.
+    this.cents = st !== ST_NONE ? this.scorer.lastCents : t.on ? (t.midi - this.song.notes[this.targetIdx].midi) * 100 : 0;
     this._pushTrail(beat, t.on ? this.shipMidi : null, st);
   }
 

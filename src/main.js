@@ -712,6 +712,7 @@ function frame(ms) {
       beat,
       shipMidi: game.shipMidi,
       voiced: game.voiced && game.state !== 'done',
+      unsure: game.checking, // the sound heard may still be the game's own
       cents: game.cents,
       frameState: game.state === 'done' ? ST_NONE : game.frameState,
       targetIdx: game.targetIdx,

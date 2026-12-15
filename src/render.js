@@ -11,6 +11,7 @@ import { RUNWAY_HALF, BACK_EDGE, FRONT_EDGE, World, rand } from './world.js';
 import { midiToName } from './pitch.js';
 import { ST_NONE, ST_SILENT, ST_IN, ST_NEAR, ST_OFF } from './scoring.js';
 import { countInBeats, isDownbeat } from './audio.js';
+import { pitchGlow, Sparks, SPARK_COLORS, STAR } from './fx.js';
 
 export const COLORS = {
   in: '#5cf2a4',
@@ -20,6 +21,17 @@ export const COLORS = {
 };
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+
+// "Behind the ship" on screen: back down the runway.
+const BACK_X = -0.894;
+const BACK_Y = 0.447;
+// The two engine nozzles of the ship sprite, from its centre, in sprite widths.
+const NOZZLES = [
+  [-0.413, 0.072],
+  [-0.172, 0.191],
+];
+const EMBER_REACH = 2.9; // an ember's picture is this many times its bright core across
+const STAR_REACH = 2; // and a star's points reach this far
 
 function stateColor(st) {
   return st === ST_IN ? COLORS.in : st === ST_NEAR ? COLORS.near : st === ST_OFF ? COLORS.off : COLORS.idle;
@@ -52,6 +64,18 @@ export class Renderer {
     this.needle = 0;
     this.shipZ = null;
     this.tilt = 0;
+    // feedback from the ship itself (see fx.js)
+    this.sparks = new Sparks();
+    this.glow = 0; // 0..1, how hard the engines burn right now
+    this.bursts = 0; // lock-on bursts so far
+    this.nozzles = [0, 0, 0, 0];
+    this._fxT = -1;
+    this._fxClock = 0; // seconds of flame, standing still while the game is paused
+    this._armed = true;
+    this._burstT = -10;
+    const calm = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+    this.calm = !!(calm && calm.matches); // fewer sparks, no flicker
+    if (calm && calm.addEventListener) calm.addEventListener('change', (ev) => (this.calm = ev.matches));
     this.backList = [];
     this.frontList = [];
     this.W = 0;
@@ -90,6 +114,8 @@ export class Renderer {
     this.sprites.resize(this.tw, this.shipW);
     this._makeSky();
     this._makeSnow();
+    if (!this.fx) this._makeFx();
+    this.sparks.clear();
     this._scale();
     return true;
   }
@@ -107,6 +133,9 @@ export class Renderer {
       this.pitches = [];
     }
     this.shipZ = null;
+    this.sparks.clear();
+    this.glow = 0;
+    this._armed = true;
     this._scale();
   }
 
@@ -248,10 +277,83 @@ export class Renderer {
     this._snowT = -1;
   }
 
+  // Pictures for the engine flames and the sparks, drawn once. Any size will do: they
+  // are soft, and scaled as they are drawn.
+  _makeFx() {
+    const make = (size, paint) => {
+      const c = document.createElement('canvas');
+      c.width = size;
+      c.height = size;
+      paint(c.getContext('2d'), size / 2);
+      return c;
+    };
+    const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    const pale = (c, w) => c.map((v) => Math.round(v + (255 - v) * w));
+    const css = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+    const radial = (g, r, reach, stops) => {
+      const grad = g.createRadialGradient(r, r, 0, r, r, r * reach);
+      for (const [at, col] of stops) grad.addColorStop(at, col);
+      return grad;
+    };
+    const blob = (c) =>
+      make(64, (g, r) => {
+        g.fillStyle = radial(g, r, 1, [
+          [0, css(c, 1)],
+          [0.3, css(c, 0.72)],
+          [0.62, css(c, 0.22)],
+          [1, css(c, 0)],
+        ]);
+        g.fillRect(0, 0, r * 2, r * 2);
+      });
+    const ember = (c) =>
+      make(96, (g, r) => {
+        g.fillStyle = radial(g, r, 1, [
+          [0, css(pale(c, 0.92), 1)],
+          [0.13, css(pale(c, 0.5), 1)],
+          [1 / EMBER_REACH, css(c, 1)],
+          [0.5, css(c, 0.5)],
+          [0.75, css(c, 0.14)],
+          [1, css(c, 0)],
+        ]);
+        g.fillRect(0, 0, r * 2, r * 2);
+      });
+    const star = (c) =>
+      make(128, (g, r) => {
+        g.fillStyle = radial(g, r, 0.8, [
+          [0, css(c, 0.8)],
+          [0.4, css(c, 0.34)],
+          [1, css(c, 0)],
+        ]);
+        g.fillRect(0, 0, r * 2, r * 2);
+        g.beginPath();
+        for (let k = 0; k < 8; k++) {
+          const a = (k * Math.PI) / 4;
+          const d = k % 2 ? r * 0.14 : r * 0.97;
+          g.lineTo(r + Math.cos(a) * d, r + Math.sin(a) * d);
+        }
+        g.closePath();
+        g.fillStyle = radial(g, r, 1, [
+          [0, '#ffffff'],
+          [0.16, css(pale(c, 0.7), 1)],
+          [0.5, css(c, 1)],
+          [1, css(c, 0.9)],
+        ]);
+        g.fill();
+      });
+    this.fx = {
+      red: blob([255, 40, 44]),
+      gold: blob([255, 206, 62]),
+      white: blob([255, 252, 232]),
+      warm: blob([255, 188, 84]),
+      ember: SPARK_COLORS.map((h) => ember(rgb(h))),
+      star: SPARK_COLORS.map((h) => star(rgb(h))),
+    };
+  }
+
   // ---- frame ----------------------------------------------------------------
 
-  // f: { time, song, beat, shipMidi, voiced, cents, frameState, targetIdx, trail,
-  //      pops, noteDone(i), state, mode, tolCents, showMeter, countIn }
+  // f: { time, song, beat, shipMidi, voiced, unsure, cents, frameState, targetIdx, trail,
+  //      pops, noteDone(i), state, mode, tolCents, showMeter, tilesPerSec }
   draw(f) {
     const ctx = this.ctx;
     if (f.song !== this.song || (f.tolCents && f.tolCents !== this.tol)) this.setSong(f.song, f.tolCents);
@@ -708,25 +810,12 @@ export class Renderer {
       this._hoop(hoopZ, hb, st === ST_IN && f.voiced, -1);
     }
 
-    // engine glow, pointing back along the runway
+    // the ship answers for itself: the closer the pitch, the harder its engines burn
+    // and the more sparks they throw
     const sp = this.sprites.get('ship');
     const su = this.su;
-    if (f.voiced) {
-      const len = su * 0.42;
-      const g = ctx.createLinearGradient(cx, shipY, cx - len * 0.894, shipY + len * 0.447);
-      g.addColorStop(0, col);
-      g.addColorStop(1, 'rgba(255,255,255,0)');
-      ctx.strokeStyle = g;
-      ctx.lineWidth = Math.max(3 * dpr, su * 0.07);
-      ctx.lineCap = 'round';
-      ctx.globalAlpha = 0.85;
-      ctx.beginPath();
-      ctx.moveTo(cx - su * 0.16, shipY + su * 0.08);
-      ctx.lineTo(cx - su * 0.16 - len * 0.894, shipY + su * 0.08 + len * 0.447);
-      ctx.stroke();
-      ctx.globalAlpha = 1;
-      ctx.lineCap = 'butt';
-    }
+    this._burn(f, shipY);
+    this._engineLight(shipY);
     // soft halo so the ship is always the brightest thing on screen
     const hr = su * 0.62;
     const halo = ctx.createRadialGradient(cx, shipY, 0, cx, shipY, hr);
@@ -744,6 +833,8 @@ export class Renderer {
       ctx.drawImage(sp.img, sp.x, sp.y, sp.w, sp.h, -sp.ax, -sp.ay, sp.w, sp.h);
       ctx.restore();
     }
+    this._flames();
+    this._sparks();
 
     if (hoopZ !== null) this._hoop(hoopZ, hb, st === ST_IN && f.voiced, 1);
 
@@ -783,6 +874,136 @@ export class Renderer {
       }
       ctx.lineCap = 'butt';
     }
+  }
+
+  // How hard the engines should burn for this frame (0..1).
+  _burnFor(f) {
+    if (f.mode === 'attract') return 0.5; // idling past the menu
+    // nothing sounding, or sound that may be the game's own echo: the engines stay out
+    if (!f.voiced || f.unsure || f.state === 'done') return 0;
+    return pitchGlow(f.cents, this.tol);
+  }
+
+  // Move the engine level and the sparks on by one frame.
+  _burn(f, shipY) {
+    const { cx, su } = this;
+    const t = f.time;
+    let dt = this._fxT < 0 ? 0 : clamp(t - this._fxT, 0, 0.1);
+    this._fxT = t;
+    if (f.state === 'paused') dt = 0; // hold everything where it is
+    this._fxClock += dt;
+    const want = this._burnFor(f);
+    if (dt > 0) {
+      // quick to light, a little slower to die down, so a wobble does not flicker
+      this.glow += (want - this.glow) * (1 - Math.exp(-dt / (want > this.glow ? 0.07 : 0.16)));
+      if (want === 0 && this.glow < 0.004) this.glow = 0;
+    }
+    // where the nozzles are, leaning with the ship
+    const lean = -this.tilt * 0.35;
+    const c = Math.cos(lean);
+    const s = Math.sin(lean);
+    const noz = this.nozzles;
+    for (let k = 0; k < NOZZLES.length; k++) {
+      const ox = NOZZLES[k][0] * this.shipW;
+      const oy = NOZZLES[k][1] * this.shipW;
+      noz[k * 2] = cx + ox * c - oy * s;
+      noz[k * 2 + 1] = shipY + ox * s + oy * c;
+    }
+    this.backX = BACK_X * c - BACK_Y * s;
+    this.backY = BACK_X * s + BACK_Y * c;
+    this.sparks.step(dt, {
+      level: this.glow,
+      nozzles: noz,
+      bx: BACK_X,
+      by: BACK_Y,
+      drift: (f.tilesPerSec || 0) * this.hw * 1.118,
+      unit: su,
+      reach: this._flameLength(),
+      rate: this.calm ? 0.35 : 1,
+    });
+    // a ring of sparks the moment the pitch locks on
+    if (this.glow < 0.45) this._armed = true;
+    if (this._armed && this.glow > 0.8 && dt > 0 && !this.calm && f.mode !== 'attract' && t - this._burstT > 0.6) {
+      this._armed = false;
+      this._burstT = t;
+      this.bursts++;
+      this.sparks.burst((noz[0] + noz[2]) / 2, (noz[1] + noz[3]) / 2, 10, su);
+    }
+  }
+
+  _flameLength() {
+    return this.su * (0.07 + 0.36 * this.glow);
+  }
+
+  // Warm light around the engines, behind the ship.
+  _engineLight(shipY) {
+    const p = this.glow;
+    if (p < 0.01) return;
+    const { ctx, cx, su } = this;
+    const r = su * (0.36 + 0.26 * p);
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 0.45 * p;
+    ctx.drawImage(this.fx.warm, cx - su * 0.24 - r, shipY + su * 0.11 - r, r * 2, r * 2);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  // A flame from each nozzle: longer, wider and whiter the harder the engines burn.
+  _flames() {
+    const { ctx, su, fx } = this;
+    const p = this.glow;
+    const t = this._fxClock;
+    const noz = this.nozzles;
+    const bx = this.backX;
+    const by = this.backY;
+    for (let k = 0; k < NOZZLES.length; k++) {
+      const nx = noz[k * 2];
+      const ny = noz[k * 2 + 1];
+      const flick = this.calm ? 1 : 1 + 0.1 * Math.sin(t * 31 + k * 2.1) + 0.06 * Math.sin(t * 53.7 + k);
+      const len = this._flameLength() * flick;
+      const wid = su * (0.06 + 0.05 * p);
+      ctx.setTransform(bx, by, -by, bx, nx, ny); // x now runs back out of the nozzle
+      ctx.globalAlpha = 0.5 + 0.45 * p;
+      ctx.drawImage(fx.red, -len * 0.12, -wid / 2, len * 1.12, wid);
+      ctx.globalAlpha = 0.55 + 0.45 * p;
+      ctx.drawImage(fx.gold, -len * 0.1, -wid * 0.36, len * 0.72, wid * 0.72);
+      ctx.globalAlpha = 0.35 + 0.65 * p;
+      ctx.drawImage(fx.white, -len * 0.08, -wid * 0.22, len * 0.4, wid * 0.44);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      // and the glare at the nozzle itself
+      const r = su * (0.05 + 0.08 * p);
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 0.3 + 0.5 * p;
+      ctx.drawImage(fx.warm, nx - r, ny - r, r * 2, r * 2);
+      ctx.globalCompositeOperation = 'source-over';
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // The sparks: red, green and gold, fading and shrinking as they fall behind.
+  _sparks() {
+    const s = this.sparks;
+    if (!s.n) return;
+    const { ctx, fx, calm } = this;
+    for (let i = 0; i < s.n; i++) {
+      const age = s.age[i];
+      const u = age / s.life[i];
+      const fade = Math.min(1, 1.8 * (1 - u));
+      let img;
+      let r;
+      if (s.kind[i] === STAR) {
+        const pulse = calm ? 0.8 : 0.6 + 0.4 * Math.sin(s.phase[i] + age * 17);
+        ctx.globalAlpha = fade * (0.7 + 0.3 * pulse);
+        r = s.size[i] * (0.75 + 0.5 * pulse) * STAR_REACH;
+        img = fx.star[s.color[i]];
+      } else {
+        ctx.globalAlpha = fade * (calm ? 0.95 : 0.86 + 0.14 * Math.sin(s.phase[i] + age * 27));
+        r = s.size[i] * (1 - 0.45 * u) * EMBER_REACH;
+        img = fx.ember[s.color[i]];
+      }
+      ctx.drawImage(img, s.x[i] - r, s.y[i] - r, r * 2, r * 2);
+    }
+    ctx.globalAlpha = 1;
   }
 
   // Half of the target hoop: side -1 is the half behind the flight plane, +1 the half in front.

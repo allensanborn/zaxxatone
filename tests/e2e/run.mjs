@@ -5,7 +5,8 @@
 // microphone would be (optionally mixed with a delayed copy of the game's own sound,
 // as a phone speaker next to its microphone would give) and check the score.
 // The "flows" click through the screens: menu, touch play, keyboard, pause, a refused
-// microphone, a real getUserMedia stream (Chromium's fake capture device).
+// microphone, a real getUserMedia stream (Chromium's fake capture device), and the
+// ship's engines at set distances from the note.
 //
 //   node tests/e2e/run.mjs                 everything
 //   node tests/e2e/run.mjs in-tune echo    only the checks whose name contains a word
@@ -53,9 +54,9 @@ const songById = (id) => songs.find((s) => s.id === id);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const BASE_ARGS = ['--autoplay-policy=no-user-gesture-required'];
 
-async function open({ viewport = { width: 640, height: 400 }, launchArgs = [], permissions, touch = false, init } = {}) {
+async function open({ viewport = { width: 640, height: 400 }, launchArgs = [], permissions, touch = false, init, reducedMotion } = {}) {
   const browser = await chromium.launch({ args: [...BASE_ARGS, ...launchArgs] });
-  const context = await browser.newContext({ viewport, deviceScaleFactor: 1, hasTouch: touch, permissions });
+  const context = await browser.newContext({ viewport, deviceScaleFactor: 1, hasTouch: touch, permissions, reducedMotion });
   const page = await context.newPage();
   if (init) await page.addInitScript(init);
   const problems = [];
@@ -71,7 +72,8 @@ async function open({ viewport = { width: 640, height: 400 }, launchArgs = [], p
 const state = (page) =>
   page.evaluate(() => {
     const g = window.__pp.game;
-    return { state: g.state, beat: g.beat, acc: g.accuracy, mode: g.mode, voiced: g.voiced, ship: g.shipMidi, touch: { ...g.touch } };
+    const r = window.__pp.renderer;
+    return { state: g.state, beat: g.beat, acc: g.accuracy, mode: g.mode, voiced: g.voiced, ship: g.shipMidi, touch: { ...g.touch }, glow: r.glow, sparks: r.sparks.n };
   });
 
 async function waitDone(page, song, speed = 1) {
@@ -176,6 +178,14 @@ async function fly(f) {
       },
       { id: idInPage, b64, sampleRate, delay: (f.delay ?? 0.06) - lead, echoGain: f.echoGain ?? 0, echoDelay: f.echoDelay ?? 0.06 }
     );
+    // how hard the ship's engines burn and how many sparks are in the air, ten times a second
+    await page.evaluate(() => {
+      const pp = window.__pp;
+      const log = (window.__fx = []);
+      setInterval(() => {
+        if (pp.game.state === 'playing') log.push([pp.renderer.glow, pp.renderer.sparks.n]);
+      }, 100);
+    });
     if (wantShots && f.shotAt) {
       await page.waitForFunction(() => window.__pp.game.state === 'playing', null, { timeout: 20000 });
       await sleep(f.shotAt * 1000);
@@ -183,6 +193,13 @@ async function fly(f) {
     }
     const r = await waitDone(page, song, settings.speed);
     if (wantShots && f.shot) await page.screenshot({ path: path.join(work, 'shots', `${f.name}-results.png`) });
+    r.fx = await page.evaluate(() => {
+      const log = window.__fx || [];
+      const n = log.length || 1;
+      const sum = (k) => log.reduce((a, x) => a + x[k], 0);
+      const top = (k) => log.reduce((a, x) => Math.max(a, x[k]), 0);
+      return { samples: log.length, glow: sum(0) / n, sparks: sum(1) / n, topGlow: top(0), topSparks: top(1) };
+    });
     r.problems = s.problems;
     r.imported = f.importSeen;
     return r;
@@ -259,6 +276,7 @@ const FLIGHTS = [
       ['centred within 10 cents', Math.abs(r.medianCents) <= 10],
       ['no echo reported', r.echo.state === 'clean'],
       ['says well centred', /Well centred/.test(r.text)],
+      ['the engines burn close to full throughout, with plenty of sparks', r.fx.glow >= 0.85 && r.fx.sparks >= 55],
     ],
   },
   { name: 'in-tune-joy-to-the-world', song: 'joy-to-the-world', perf: {}, check: (r) => [['scores 85 % or more (fast notes)', r.accuracy >= 0.85]] },
@@ -274,6 +292,7 @@ const FLIGHTS = [
       ['still passes at Standard (±45)', r.accuracy >= 0.8],
       ['measured 22 to 38 cents flat', within(r.medianCents, -38, -22)],
       ['tells the player they are flat', /cents flat/.test(r.text)],
+      ['the engines burn lower than for a centred player', within(r.fx.glow, 0.6, 0.85) && within(r.fx.sparks, 30, 60)],
     ],
   },
   {
@@ -284,6 +303,7 @@ const FLIGHTS = [
       ['scores under 15 %', r.accuracy <= 0.15],
       ['measured 52 to 68 cents flat', within(r.medianCents, -68, -52)],
       ['tells the player they are flat', /cents flat/.test(r.text)],
+      ['the engines burn low, with few sparks', within(r.fx.glow, 0.3, 0.55) && within(r.fx.sparks, 8, 30)],
     ],
   },
   {
@@ -313,6 +333,7 @@ const FLIGHTS = [
       ['scores under 5 %', r.accuracy <= 0.05],
       ['heard, but not close', r.heard === true && r.close === false],
       ['says it was far from the tune', /more than a semitone/.test(r.text)],
+      ['the engines only glimmer', r.fx.glow > 0 && r.fx.glow <= 0.15 && r.fx.sparks <= 4],
     ],
   },
   {
@@ -324,6 +345,7 @@ const FLIGHTS = [
       ['nothing heard', r.heard === false],
       ['no echo reported', r.echo.state === 'clean'],
       ['says nothing was heard', /No notes were heard/.test(r.text)],
+      ['the engines stay out and throw no sparks', r.fx.topGlow === 0 && r.fx.topSparks === 0],
     ],
   },
   {
@@ -335,6 +357,7 @@ const FLIGHTS = [
       ['the game does not score its own sound', r.accuracy <= 0.03],
       ['echo detected', r.echo.state === 'echo'],
       ['echo delay measured near 60 ms', within(r.echo.delay, 0.03, 0.11)],
+      ['the engines do not light for the game\'s own sound', r.fx.glow <= 0.02 && r.fx.sparks <= 1.5],
     ],
   },
   {
@@ -346,6 +369,7 @@ const FLIGHTS = [
     check: (r) => [
       ['the game does not score its own sound', r.accuracy <= 0.03],
       ['echo delay measured near 120 ms', within(r.echo.delay, 0.09, 0.17)],
+      ['the engines do not light for the game\'s own sound', r.fx.glow <= 0.02 && r.fx.sparks <= 1.5],
     ],
   },
   {
@@ -375,6 +399,7 @@ const FLIGHTS = [
     check: (r) => [
       ['echo detected', r.echo.state === 'echo'],
       ['the player still scores 85 % or more', r.accuracy >= 0.85],
+      ['the engines answer the player', r.fx.glow >= 0.85],
     ],
   },
   {
@@ -857,7 +882,125 @@ async function flowOwnSongs() {
   return out;
 }
 
+// The ship's own feedback. Fly in touch mode at set distances from the note (the pitch is
+// set from inside the page, so the distance is exact) and watch the engines answer.
+async function flowEngines() {
+  const out = [];
+  const start = async (page) => {
+    await page.evaluate(async () => {
+      const pp = window.__pp;
+      pp.settings.speed = 0.6;
+      pp.settings.tol = 'normal';
+      await pp.audio.unlock();
+      window.__drive = { on: false, cents: 0 };
+      const tick = () => {
+        const g = pp.game;
+        if (g.song && (g.state === 'countin' || g.state === 'playing')) g.setTouch(window.__drive.on, g.song.notes[g.targetIdx].midi + window.__drive.cents / 100);
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+      await pp.startSong(
+        pp.songs.find((x) => x.id === 'silent-night'),
+        'touch'
+      );
+    });
+    await page.waitForFunction(() => window.__pp.game.state === 'playing', null, { timeout: 30000 });
+  };
+  const drive = (page, on, cents) => page.evaluate(({ on, cents }) => Object.assign(window.__drive, { on, cents }), { on, cents });
+  // Let the sparks of the last setting die away, then take the middle reading of a second.
+  const reading = async (page) => {
+    await sleep(1500);
+    return page.evaluate(async () => {
+      const r = window.__pp.renderer;
+      const glow = [];
+      const n = [];
+      const colors = new Set();
+      const t0 = performance.now();
+      while (performance.now() - t0 < 1000) {
+        glow.push(r.glow);
+        n.push(r.sparks.n);
+        for (let i = 0; i < r.sparks.n; i++) colors.add(r.sparks.color[i]);
+        await new Promise((res) => setTimeout(res, 50));
+      }
+      const mid = (a) => a.slice().sort((x, y) => x - y)[Math.floor(a.length / 2)];
+      return { glow: mid(glow), sparks: mid(n), colors: colors.size, bursts: r.bursts };
+    });
+  };
+  const show = (m) => `engines ${m.glow.toFixed(2)}, ${m.sparks} sparks`;
+
+  const s = await open({ viewport: { width: 900, height: 600 } });
+  let full;
+  try {
+    const { page } = s;
+    await start(page);
+    const shot = async (tag) => {
+      if (wantShots) await page.screenshot({ path: path.join(work, 'shots', `engines-${tag}.png`) });
+    };
+    await drive(page, true, 0);
+    const on = await reading(page);
+    await shot('on-the-note');
+    await drive(page, true, 30);
+    const in30 = await reading(page);
+    await drive(page, true, -60);
+    const near = await reading(page);
+    await shot('60-cents-off');
+    await drive(page, true, 150);
+    const off = await reading(page);
+    await drive(page, false, 0);
+    const silent = await reading(page);
+    await shot('silent');
+    full = on;
+    out.push(['engines: full burn and the most sparks dead on the note', on.glow >= 0.95 && on.sparks >= 50, show(on)]);
+    out.push(['engines: dimmer 30 cents off (still in tune)', within(in30.glow, 0.65, 0.82) && in30.sparks < on.sparks * 0.8 && in30.sparks >= 25, show(in30)]);
+    out.push(['engines: dimmer again 60 cents off (close)', within(near.glow, 0.35, 0.52) && near.sparks < in30.sparks * 0.7 && near.sparks >= 8, show(near)]);
+    out.push(['engines: a glimmer 150 cents off', off.glow > 0 && off.glow <= 0.2 && off.sparks <= 6, show(off)]);
+    out.push(['engines: out, and no sparks, when nothing is played', silent.glow === 0 && silent.sparks === 0, show(silent)]);
+    out.push(['engines: the sparks are red, green and gold', on.colors === 3, `${on.colors} colours`]);
+
+    // back onto the note: a ring of sparks as the pitch locks on
+    await drive(page, true, 0);
+    await sleep(500);
+    const after = await page.evaluate(() => window.__pp.renderer.bursts);
+    out.push(['engines: a burst of sparks when the pitch locks on', after === silent.bursts + 1, `${silent.bursts} → ${after}`]);
+
+    // paused: the sparks hold still
+    await sleep(700);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => window.__pp.game.state === 'paused');
+    const frozen = () =>
+      page.evaluate(() => {
+        const r = window.__pp.renderer;
+        return JSON.stringify([r.sparks.n, r.sparks.x[0], r.sparks.y[0], r.sparks.age[0], r.glow]);
+      });
+    const p1 = await frozen();
+    await sleep(800);
+    const p2 = await frozen();
+    out.push(['engines: flames and sparks hold still while paused', p1 === p2 && JSON.parse(p1)[0] > 20, p1 === p2 ? `${JSON.parse(p1)[0]} sparks held` : `${p1} → ${p2}`]);
+    out.push(['engines: no console errors', s.problems.length === 0, s.problems.join(' | ')]);
+  } finally {
+    await s.browser.close();
+  }
+
+  // a device that asks for less motion gets fewer sparks, no flicker and no bursts
+  const c = await open({ viewport: { width: 900, height: 600 }, reducedMotion: 'reduce' });
+  try {
+    const { page } = c;
+    await start(page);
+    await drive(page, true, 0);
+    const calm = await reading(page);
+    const flag = await page.evaluate(() => window.__pp.renderer.calm);
+    out.push(['engines (reduced motion): the setting is noticed', flag === true, String(flag)]);
+    out.push(['engines (reduced motion): still a full burn, with under half the sparks', calm.glow >= 0.95 && calm.sparks >= 8 && calm.sparks < full.sparks * 0.5, `${show(calm)} against ${full.sparks}`]);
+    out.push(['engines (reduced motion): no bursts', calm.bursts === 0, `${calm.bursts}`]);
+    out.push(['engines (reduced motion): no console errors', c.problems.length === 0, c.problems.join(' | ')]);
+  } finally {
+    await c.browser.close();
+  }
+  return out;
+}
+
 const FLOWS = [
+  ['engines', flowEngines],
   ['own-songs', flowOwnSongs],
   ['embedded', flowEmbedded],
   ['menu', flowMenu],
@@ -880,7 +1023,7 @@ for (const f of FLIGHTS) {
       const r = await fly(f);
       const checks = f.check(r).map(([d, ok]) => [d, ok, '']);
       checks.push(['no console errors', r.problems.length === 0, r.problems.join(' | ')]);
-      const info = `${pct(r.accuracy)} · ${r.hit}/${r.judged} notes · median ${r.medianCents.toFixed(0)}¢ · echo ${r.echo.state}${r.echo.peak ? ` ${(r.echo.delay * 1000).toFixed(0)} ms` : ''} · lag ${(r.lag * 1000).toFixed(0)} ms · ${r.fps} fps`;
+      const info = `${pct(r.accuracy)} · ${r.hit}/${r.judged} notes · median ${r.medianCents.toFixed(0)}¢ · echo ${r.echo.state}${r.echo.peak ? ` ${(r.echo.delay * 1000).toFixed(0)} ms` : ''} · lag ${(r.lag * 1000).toFixed(0)} ms · ${r.fps} fps · engines ${r.fx.glow.toFixed(2)}, ${Math.round(r.fx.sparks)} sparks`;
       return { checks, info, raw: r };
     },
   });

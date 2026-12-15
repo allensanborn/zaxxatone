@@ -25,6 +25,7 @@ Headphones are best. Without them the game hears its own guide notes through the
 - **Note bars.** Each note is a bar in the air: its length is how long the note lasts, its thickness is the tolerance you chose, and its name is written at the front. Bars cast a shadow on the runway.
 - **The hoop** sits at the ship's position on the note that is due now. The line through the ship is your pitch: put it inside the bar.
 - **Arrows** above or below the ship tell you which way to move when you are off, by shape as well as colour.
+- **The engines** are the ship's own answer. The closer you are to the note, the longer and whiter the two flames and the more red, green and gold sparks they throw: full burn in the middle of the tolerance band, about half at its edge, a glimmer when you are far off, and down to an ember with no sparks when nothing is sounding. A ring of sparks marks the moment you lock on to a note. In Instrument mode the engines stay out during the count-in, while the microphone is checked for echo: until that is done the game cannot tell its own sound from yours. On a device set to reduce motion there are fewer sparks, no flicker and no ring.
 - **The trail** is green where you were in tune, amber where you were close, red where you were off.
 - **The meter** at the bottom shows the note name and how many cents flat or sharp you are.
 - **The results sheet** gives a score, your overall tendency ("you tend to play 30 cents flat") and a strip with one mark per note: colour for how much of the note was in tune, height above or below the line for sharp or flat.
@@ -88,15 +89,15 @@ Still open:
 ```
 npm install        # esbuild and Isomer
 npm run build      # writes dist/pitch-pilot.html and dist/artifact/
-npm test           # unit tests: pitch detection, tracking, scoring, songs, MIDI import
+npm test           # unit tests: pitch detection, tracking, scoring, songs, MIDI import, engine feedback
 npm run e2e        # end-to-end checks in headless Chromium (needs Playwright; takes about nine minutes)
 ```
 
-`npm run e2e` flies whole songs with a synthetic player fed in where the microphone would be: in tune, flat, sharp, an octave out, wrong notes, silent, late, in a noisy room, and with the game's own sound echoed back into the "microphone". It also clicks through the screens at phone, tablet and laptop sizes, plays by touch and keyboard, pauses and resumes, tries a missing and a refused microphone, runs a real `getUserMedia` stream from Chromium's fake capture device, adds tunes from MIDI files through the file picker and flies them, and runs the two-file build inside a sandboxed frame.
+`npm run e2e` flies whole songs with a synthetic player fed in where the microphone would be: in tune, flat, sharp, an octave out, wrong notes, silent, late, in a noisy room, and with the game's own sound echoed back into the "microphone". It also clicks through the screens at phone, tablet and laptop sizes, plays by touch and keyboard, pauses and resumes, tries a missing and a refused microphone, runs a real `getUserMedia` stream from Chromium's fake capture device, adds tunes from MIDI files through the file picker and flies them, runs the two-file build inside a sandboxed frame, and flies at set distances from the note to see the engines answer (brightest and most sparks dead on, none when silent, held still while paused, fewer when the device asks for reduced motion).
 
 Source layout:
 
-- `src/pitch.js`, `src/tracker.js`, `src/scoring.js`, `src/songs.js`, `src/midi.js`: the logic, free of browser APIs and covered by `tests/`.
+- `src/pitch.js`, `src/tracker.js`, `src/scoring.js`, `src/songs.js`, `src/midi.js`, `src/fx.js` (engine level and sparks): the logic, free of browser APIs and covered by `tests/`.
 - `src/audio.js` (synth and scheduler), `src/mic.js` (microphone), `src/game.js` (one flight, from count-in to results).
 - `src/world.js`, `src/sprites.js`, `src/render.js`: scenery, sprites and drawing.
 - `src/main.js`, `src/styles.css`, `src/index.template.html`: screens and wiring.
