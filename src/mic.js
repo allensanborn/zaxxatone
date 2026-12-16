@@ -10,7 +10,8 @@
 // filters are built for speech and will mangle or mute a held instrument note.
 
 import { PitchDetector, windowSizeFor } from './pitch.js';
-import { setAudioSession } from './audio.js';
+import { setAudioSession, PING_SHAPE } from './audio.js';
+import { ToneNotch } from './notch.js';
 
 export class MicError extends Error {
   constructor(code, message) {
@@ -70,7 +71,14 @@ export class MicInput {
     this.open = false;
     this.virtual = false;
     this.lost = false; // the device went away while in use
-    this.last = { freq: 0, midi: 0, rms: 0, clarity: 0, fast: 0, fresh: false, t: 0 };
+    this.last = { freq: 0, midi: 0, rms: 0, clarity: 0, fast: 0, moved: 0, fresh: false, t: 0 };
+    this.levels = null; // the level of each ~10 ms of the window just read, newest first: see read()
+    this.levelStep = 0; // how long each of them is (s)
+    this._tail = null; // the end of the window read before: see _moved()
+    this._hasTail = false;
+    this.notch = null; // takes the game's own guide notes out of a window: see without()
+    this.rest = { freq: 0, midi: 0, rms: 0, clarity: 0, removed: 0, even: 0, crest: 0, by: null };
+    this.upper = { freq: 0, midi: 0, rms: 0, clarity: 0, removed: 0, even: 0, crest: 0, by: null, cut: 0 };
     this._lastT = -1;
     this._starting = null; // the start under way, if any
     this._gen = 0; // goes up with every stop(), so a start can tell it was overtaken
@@ -177,6 +185,14 @@ export class MicInput {
     this.analyser = an;
     this.buf = new Float32Array(an.fftSize);
     this.detector = new PitchDetector(ctx.sampleRate, an.fftSize, { gate: 0.0015 });
+    this.notch = new ToneNotch(ctx.sampleRate, an.fftSize, { multiples: PING_SHAPE.partials.map(([mult]) => mult) });
+    this._rest = new Float32Array(an.fftSize);
+    this._upper = new Float32Array(an.fftSize);
+    this._piece = Math.min(an.fftSize, Math.round(ctx.sampleRate * 0.01));
+    this.levels = new Float32Array(Math.floor(an.fftSize / this._piece));
+    this.levelStep = this._piece / ctx.sampleRate;
+    this._tail = new Float32Array(32);
+    this._hasTail = false;
     this.windowSec = an.fftSize / ctx.sampleRate;
     this.open = true;
     this.virtual = virtual;
@@ -185,12 +201,14 @@ export class MicInput {
   }
 
   // Analyse the newest audio. `now` is the audio clock. Returns the shared `last`
-  // object; `fresh` says whether this call produced a new analysis.
+  // object; `fresh` says whether this call produced a new analysis, and `moved` how much of
+  // the window analysed is sound that the analysis before had not seen (s: see _moved()).
   read(now) {
     const out = this.last;
     out.fresh = false;
     if (!this.open) return out;
     if (now - this._lastT < 0.011) return out;
+    const elapsed = this._lastT < 0 ? Infinity : now - this._lastT;
     this._lastT = now;
     const buf = this.buf;
     if (this.analyser.getFloatTimeDomainData) {
@@ -200,18 +218,119 @@ export class MicInput {
       this.analyser.getByteTimeDomainData(bytes);
       for (let i = 0; i < buf.length; i++) buf[i] = (bytes[i] - 128) / 128;
     }
+    out.moved = this._moved(buf, elapsed);
     const r = this.detector.detect(buf);
     out.freq = r.freq;
     out.midi = r.midi;
     out.rms = r.rms;
     out.clarity = r.clarity;
-    // level of the newest ~10 ms, for timing the speaker echo
-    const tail = Math.min(buf.length, Math.round(this.audio.ctx.sampleRate * 0.01));
-    let s = 0;
-    for (let i = buf.length - tail; i < buf.length; i++) s += buf[i] * buf[i];
-    out.fast = Math.sqrt(s / tail);
+    // The level of each ~10 ms of the window, newest first, for timing the speaker echo. (The
+    // newest alone, `fast`, misses what sounded between two pictures when pictures are slow.)
+    const piece = this._piece;
+    const lv = this.levels;
+    for (let k = 0, end = buf.length; k < lv.length; k++, end -= piece) {
+      let s = 0;
+      for (let i = end - piece; i < end; i++) s += buf[i] * buf[i];
+      lv[k] = Math.sqrt(s / piece);
+    }
+    out.fast = lv[0];
     out.fresh = true;
     out.t = now;
+    return out;
+  }
+
+  // How much of the window is sound that the reading before had not seen (s). The analyser
+  // holds the sound up to the last block the device handed over: two readings in a row can
+  // show the same sound (0), and after a long block all of the window is new, and sound may
+  // have gone by between the two (the length of the window). Found by looking for the end of
+  // the window read before in this one, nearest to where the clock says it should be.
+  _moved(buf, elapsed) {
+    const keep = this._tail;
+    const n = buf.length;
+    const m = keep.length;
+    const far = n - m;
+    let moved = n;
+    if (this._hasTail) {
+      const expect = Math.max(0, Math.min(far, Math.round(elapsed * this.audio.ctx.sampleRate)));
+      let flat = true;
+      for (let i = 1; i < m && flat; i++) if (keep[i] !== keep[0]) flat = false;
+      if (flat) {
+        moved = expect; // silence is the same everywhere: go by the clock
+      } else {
+        for (let k = 0; k <= far; k++) {
+          if (expect - k >= 0 && this._tailAt(buf, expect - k)) {
+            moved = expect - k;
+            break;
+          }
+          if (k > 0 && expect + k <= far && this._tailAt(buf, expect + k)) {
+            moved = expect + k;
+            break;
+          }
+        }
+      }
+    }
+    for (let i = 0; i < m; i++) keep[i] = buf[far + i];
+    this._hasTail = true;
+    return moved / this.audio.ctx.sampleRate;
+  }
+
+  // Is the end of the window read before found d samples short of the end of this one?
+  _tailAt(buf, d) {
+    const keep = this._tail;
+    const from = buf.length - keep.length - d;
+    for (let i = 0; i < keep.length; i++) if (buf[from + i] !== keep[i]) return false;
+    return true;
+  }
+
+  // The window just analysed, once more, with the game's own guide notes taken out of it (see
+  // notch.js). notes: the frequencies (Hz) of the guide notes that may be sounding in it.
+  // Returns a shared object: the pitch and the level of what is left ({ freq, midi, rms,
+  // clarity }), `removed` (the level of what was taken out), `by` (the same for each of the
+  // notes by itself), `even` (how evenly what is left is spread over the window, 0 to 1) and
+  // `crest` (the window's loudest moment over its level: near 1 when the sound was clipped on
+  // its way in).
+  without(notes) {
+    const out = this.rest;
+    const buf = this.buf;
+    const n = this.notch.remove(buf, notes, this._rest);
+    const r = this.detector.detect(this._rest);
+    out.freq = r.freq;
+    out.midi = r.midi;
+    out.rms = r.rms;
+    out.clarity = r.clarity;
+    out.removed = n.removed;
+    out.by = n.by;
+    out.even = n.even;
+    let top = 0;
+    for (let i = 0; i < buf.length; i++) {
+      const v = buf[i] < 0 ? -buf[i] : buf[i];
+      if (v > top) top = v;
+    }
+    out.crest = this.last.rms > 0 ? top / this.last.rms : 0;
+    return out;
+  }
+
+  // Straight after without(notes): the same once more for the part of what was left that lies
+  // above the guide notes' own tones (see ToneNotch.above). Returns a shared object like
+  // without()'s, with `cut` (Hz: where that part begins), or null where nothing can be read
+  // from it. The pitch is read from the spacing of the partials up there; a "pitch" at or
+  // above `cut` would be one partial by itself, and is not given.
+  above(notes) {
+    const up = this.notch.above(this._rest, notes, this._upper);
+    if (!up) return null;
+    const out = this.upper;
+    const rest = this.rest;
+    const r = this.detector.detect(this._upper);
+    const found = r.freq > 0 && r.freq < up.cut;
+    out.freq = found ? r.freq : 0;
+    out.midi = found ? r.midi : 0;
+    out.rms = r.rms;
+    out.clarity = r.clarity;
+    out.even = up.even;
+    out.cut = up.cut;
+    out.removed = rest.removed;
+    out.by = rest.by;
+    out.crest = rest.crest;
     return out;
   }
 

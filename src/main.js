@@ -584,6 +584,8 @@ function flightReportText() {
     results: game.results,
     clock: audio.clock,
     input: game.mode === 'touch' ? inputLines() : null,
+    cleaned: game.cleaned,
+    sound: game.sound,
   });
 }
 

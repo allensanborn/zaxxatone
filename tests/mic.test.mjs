@@ -402,3 +402,101 @@ test('microphone: a browser without an audio session is asked exactly as before'
   await assert.rejects(p, (err) => err instanceof MicError && err.code === 'failed');
   assert.equal(w.asked.length, 1);
 });
+
+// ---- what a reading says of the sound's flow ---------------------------------------------
+
+// A stand-in for the analyser: a long stretch of sound, of which it shows the window that
+// ends at `at.end` (a sample count), as a device shows the sound up to the last block it took.
+function listening(sound, sampleRate = 48000) {
+  const part = () => ({ frequency: { value: 0 }, connect: (n) => n });
+  const at = { end: 0 };
+  const analyser = {
+    ...part(),
+    fftSize: 0,
+    smoothingTimeConstant: 0,
+    getFloatTimeDomainData(buf) {
+      for (let i = 0; i < buf.length; i++) {
+        const k = at.end - buf.length + i;
+        buf[i] = k >= 0 && k < sound.length ? sound[k] : 0;
+      }
+    },
+  };
+  const mic = new MicInput({ ctx: { sampleRate, createBiquadFilter: part, createAnalyser: () => analyser } });
+  mic.attachNode(part());
+  return { mic, at };
+}
+
+function hiss(n, amp = 0.01, seed = 7) {
+  const out = new Float32Array(n);
+  let a = seed >>> 0;
+  for (let i = 0; i < n; i++) {
+    a = (Math.imul(a, 1664525) + 1013904223) >>> 0;
+    out[i] = amp * (a / 2147483648 - 1);
+  }
+  return out;
+}
+
+test('a reading says how much of its window is sound the reading before had not seen', () => {
+  const SR = 48000;
+  const { mic, at } = listening(hiss(SR));
+  const win = 2048 / SR;
+  let t = 1;
+  const read = (advance, dt = 1 / 60) => {
+    at.end += advance;
+    t += dt;
+    return mic.read(t).moved;
+  };
+  at.end = 4800;
+  assert.equal(mic.read(t).moved, win, 'the first window is all new');
+  assert.ok(Math.abs(read(800) - 800 / SR) < 1e-9, 'the sound came in as the clock went');
+  assert.equal(read(0), 0, 'the same sound again: the device has not handed over a new block');
+  assert.ok(Math.abs(read(2048 - 800) - (2048 - 800) / SR) < 1e-9, 'a block of sound, larger than the clock would have it');
+  assert.ok(Math.abs(read(128) - 128 / SR) < 1e-9, 'and a small one');
+  assert.equal(read(2048), win, 'a whole window of new sound');
+  assert.equal(read(5000), win, 'more than a window: what went by in between was never seen');
+  assert.ok(Math.abs(read(800) - 800 / SR) < 1e-9);
+  // too soon after the last reading there is no reading at all
+  at.end += 100;
+  assert.equal(mic.read(t + 0.005).fresh, false);
+});
+
+test('how much sound is new: a sound that repeats itself exactly, and silence, go by the clock', () => {
+  const SR = 48000;
+  // a tone whose period is a whole number of samples looks the same a hundred samples on
+  const tone = new Float32Array(SR);
+  for (let i = 0; i < SR; i++) tone[i] = 0.2 * Math.sin((2 * Math.PI * i) / 100);
+  const a = listening(tone);
+  a.at.end = 4800;
+  a.mic.read(1);
+  a.at.end += 800;
+  assert.ok(Math.abs(a.mic.read(1 + 1 / 60).moved - 800 / SR) < 1e-9, 'taken to have moved on as far as the clock says');
+  // nothing at all: the same everywhere
+  const b = listening(new Float32Array(SR));
+  b.at.end = 4800;
+  b.mic.read(1);
+  b.at.end += 800;
+  assert.ok(Math.abs(b.mic.read(1 + 1 / 60).moved - 800 / SR) < 1e-9);
+});
+
+test('a reading gives the level of each hundredth of a second of its window, newest first', () => {
+  const SR = 48000;
+  const sound = new Float32Array(SR);
+  // nothing, then a tone for the last 15 ms before sample 9600
+  for (let i = 9600 - 720; i < 9600; i++) sound[i] = 0.2 * Math.sin((2 * Math.PI * 1000 * i) / SR);
+  const { mic, at } = listening(sound);
+  at.end = 9600;
+  const r = mic.read(1);
+  assert.equal(mic.levels.length, 4);
+  assert.ok(Math.abs(mic.levelStep - 0.01) < 1e-9);
+  assert.ok(Math.abs(mic.levels[0] - 0.2 / Math.SQRT2) < 0.002, `the newest: ${mic.levels[0]}`);
+  assert.ok(Math.abs(mic.levels[1] - (0.2 / Math.SQRT2) * Math.sqrt(0.5)) < 0.004, `the one before, half filled: ${mic.levels[1]}`);
+  assert.equal(mic.levels[2], 0);
+  assert.equal(mic.levels[3], 0);
+  assert.equal(r.fast, mic.levels[0], 'the fast level is the newest of them');
+  // at another sample rate the stretches are as long
+  const low = listening(new Float32Array(44100), 44100);
+  low.at.end = 8000;
+  low.mic.read(1);
+  assert.equal(low.mic.levels.length, Math.floor(low.mic.buf.length / 441));
+  assert.ok(Math.abs(low.mic.levelStep - 0.01) < 1e-9);
+});
