@@ -15,12 +15,12 @@ The whole game is one HTML file, `zaxxatone.html`. It needs no server and no net
 - **On a phone or tablet:** browsers only give the microphone to pages served over `https`, so the game has to come from a web host: the published site, or any other static host, since the game is a single file. Touch and Demo modes work without that. Instrument mode in Safari on an iPhone or iPad is the least certain: see [Not tested, and known limits](limits.md).
 - **Inside a preview viewer that blocks the microphone** (the Claude artifact viewer does): Touch and Demo work, and the page says plainly that Instrument mode is not available there.
 
-Headphones are best. Without them the game hears its own guide notes through the microphone; it measures that echo during the count-in and ignores it, but a loud speaker close to the microphone still makes pitch tracking harder.
+Headphones are best. Without them the game hears its own guide notes through the microphone. It measures that echo during the count-in and leaves it out, and it keeps the guide notes short while it listens. Even so the ship is a little later to each note, and a good deal later when the speakers are loud in the microphone: then turn the volume down, or the guide sound off (see [Not tested, and known limits](limits.md)). The count-in is also when the game listens to the room, so it hears you best if you wait for the song to begin before you play.
 
 ## Three ways to play
 
 - **Instrument:** the microphone listens, and the pitch you play flies the ship. Any octave counts: an Otamatone set an octave above or below the written tune scores the same.
-- **Touch:** no instrument needed. Press and slide on the pitch strip at the side of the screen, the game's stand-in for the ribbon on an Otamatone's stem. Anywhere else on the screen works too, and so do the arrow keys, with Space to sustain. Good for learning how a tune goes.
+- **Touch:** no instrument needed. Press and slide on the pitch strip at the side of the screen, the game's stand-in for the ribbon on an Otamatone's stem. Anywhere else on the screen works too, and so do the arrow keys, with Space to sustain. With two fingers down, the one that came last plays; lift it and the other has the note back. Good for learning how a tune goes.
 - **Demo:** the ship flies the tune by itself so you can hear it and see where the notes lie.
 
 ## What you see
@@ -37,11 +37,12 @@ Headphones are best. Without them the game hears its own guide notes through the
 - **The pitch strip** at the side of the screen is a ruler of every pitch within reach: the song's range and two semitones past each end. It is as long as the screen allows, so it has a scale of its own, larger than the ship's. The song's notes are marked and named on it, the note that is due is lit in green, as wide as the tolerance, and a marker shows where you are and names the note you are on. Past either end the marker stops, and an arrowhead says which way you have gone. In Touch mode the strip is what you play: the pitch is exactly where your finger is, with no steps between the notes, as on the instrument, and the longer the strip, the easier it is to land on a note. Two things differ from the instrument: up is higher here, as everywhere else on the screen, where an Otamatone's ribbon has its high notes at the head end; and every semitone is the same height, where the ribbon packs the high notes closer together.
 - **The meter** at the bottom shows the note name and how many cents flat or sharp you are.
 - **The results sheet** gives a score, your overall tendency ("you tend to play 30 cents flat") and a strip with one mark per note: colour for how much of the note was in tune, height above or below the line for sharp or flat.
+- **The flight report** is the last flight in numbers: what the game heard at each note, or where your finger was, and what it made of it. None of it is sound. The button is on the results sheet, on the pause sheet, and under Diagnostics on the front page. If the ship did not follow you, copy the report and pass it on with a word about what you saw.
 
 ## Options
 
 - **Speed** 50 to 100 %, to learn a tune slowly.
 - **Tolerance:** Relaxed (±70 cents), Standard (±45) or Strict (±25).
-- **Guide sound:** short pings at the start of each note, a sustained tone (headphones only, because a held tone reaching the microphone cannot be told from your playing; the game switches itself back to pings if it hears one), or off.
+- **Guide sound:** short pings at the start of each note (shorter still while the microphone can hear the speakers), a sustained tone (headphones only, because a held tone reaching the microphone cannot be told from your playing; the game switches itself back to pings if it hears one), or off.
 - **Metronome**, **guide volume**, **ship position** (centre or left, which shows more of what is coming), **pitch strip** (at the left or the right edge) and a **timing offset** for Bluetooth audio.
 - **Sound check** shows what the microphone hears, as a note name and cents, before you start.

@@ -41,18 +41,19 @@ body {
   display: none !important;
 }
 
+/* The scene is never the browser's to scroll, zoom or select in. It says so always, and not
+   only during a flight: a browser may go by what it was told when the page was last drawn.
+   (In the menu nothing reaches the scene: the menu lies over all of it.) */
 #stage {
   position: fixed;
   inset: 0;
   width: 100%;
   height: 100%;
   display: block;
-}
-
-#stage.playing {
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 #probe {
@@ -419,6 +420,25 @@ pre.diag {
   overflow-wrap: anywhere;
 }
 
+textarea.reportText {
+  display: block;
+  width: 100%;
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.35);
+  color: var(--muted);
+  font: 11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre;
+  overflow: auto;
+  resize: vertical;
+}
+
+#diagBox .btn {
+  margin-top: 10px;
+}
+
 /* ---- in-game ------------------------------------------------------------- */
 
 #hud {
@@ -431,6 +451,10 @@ pre.diag {
   gap: 10px;
   padding: calc(env(safe-area-inset-top, 0px) + 8px) calc(env(safe-area-inset-right, 0px) + 10px) 8px calc(env(safe-area-inset-left, 0px) + 10px);
   pointer-events: none;
+  /* a finger held on the scene must not start selecting the words above it */
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   background: linear-gradient(180deg, rgba(5, 8, 24, 0.75), rgba(5, 8, 24, 0));
 }
 
@@ -519,6 +543,8 @@ pre.diag {
   font-size: 15px;
   text-align: center;
   pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 #pill {

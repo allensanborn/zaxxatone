@@ -1,9 +1,11 @@
 // Sound in: microphone capture and per-frame pitch analysis.
 //
 // The microphone is never routed to the speakers, never recorded and never sent
-// anywhere: it feeds an analyser, and only the pitch read from it is used. It is
-// opened when asked and closed again with stop(); the page (src/main.js) holds it
-// only while something is listening. Browser voice processing (echo cancellation,
+// anywhere: it feeds an analyser, and only two numbers read from it are used, the
+// pitch and how loud it was. (The flight report, src/report.js, keeps those numbers
+// for the last flight, in memory, and shows them when asked.) It is opened when
+// asked and closed again with stop(); the page (src/main.js) holds it only while
+// something is listening. Browser voice processing (echo cancellation,
 // noise suppression, auto gain) is switched off where the browser allows it: those
 // filters are built for speech and will mangle or mute a held instrument note.
 

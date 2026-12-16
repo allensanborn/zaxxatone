@@ -15,7 +15,8 @@
 //   node tests/e2e/run.mjs --jobs 2        how many browsers at once (default 3)
 //   node tests/e2e/run.mjs --shots         also save screenshots to .work/e2e/shots
 //
-// Needs Playwright with Chromium. Songs run in real time, so the full set takes a few minutes.
+// Needs Playwright with Chromium (or a browser named in ZAXXATONE_CHROMIUM). Songs run in real
+// time, so the full set takes a few minutes.
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
@@ -55,9 +56,12 @@ const songs = builtInSongs();
 const songById = (id) => songs.find((s) => s.id === id);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const BASE_ARGS = ['--autoplay-policy=no-user-gesture-required'];
+// ZAXXATONE_CHROMIUM names a Chromium (or Chrome) to drive instead of the one Playwright
+// installs for itself: for a machine that has a browser already and may not fetch another.
+const launch = (opts) => chromium.launch({ executablePath: process.env.ZAXXATONE_CHROMIUM || undefined, ...opts });
 
 async function open({ viewport = { width: 640, height: 400 }, launchArgs = [], permissions, touch = false, init, reducedMotion } = {}) {
-  const browser = await chromium.launch({ args: [...BASE_ARGS, ...launchArgs] });
+  const browser = await launch({ args: [...BASE_ARGS, ...launchArgs] });
   const context = await browser.newContext({ viewport, deviceScaleFactor: 1, hasTouch: touch, permissions, reducedMotion });
   const page = await context.newPage();
   for (const fn of [].concat(init || [])) await page.addInitScript(fn);
@@ -507,6 +511,23 @@ async function flowMenu() {
   return out;
 }
 
+// A finger made up in the page: the touch event a phone would send for it, with the list of
+// the fingers on the screen that the test says there are. down: [id, x, y] for each of them,
+// as they stand after the event. Returns whether the page refused the event's default action
+// (which is what keeps a phone's browser from scrolling, zooming or swiping to another page).
+const fakeTouch = (page, type, [id, x, y], down) =>
+  page.evaluate(
+    ([type, id, x, y, down]) => {
+      const canvas = document.querySelector('#stage');
+      const mk = (i, px, py) => new Touch({ identifier: i, target: canvas, clientX: px, clientY: py });
+      const touches = down.map(([i, px, py]) => mk(i, px, py));
+      const ev = new TouchEvent(type, { touches, targetTouches: touches, changedTouches: [mk(id, x, y)], bubbles: true, cancelable: true });
+      canvas.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    },
+    [type, id, x, y, down],
+  );
+
 // Fly a song with the real mouse: press, then slide to each note as it comes.
 async function flowTouch() {
   const song = songById(JBC);
@@ -675,19 +696,32 @@ async function flowStrip() {
       v = await look(page);
       out.push([`strip, ${tag}: and the ship flies at that pitch`, Math.abs(v.ship - note) < 0.15, `${v.ship.toFixed(3)} for ${note}`]);
 
-      // a second finger, while the first is down, changes nothing
-      const second = (type, y) =>
-        page.evaluate(
-          ([type, x, y]) => document.querySelector('#stage').dispatchEvent(new PointerEvent(type, { pointerId: 77, pointerType: 'touch', clientX: x, clientY: y, bubbles: true, cancelable: true })),
-          [type, x + 60, y],
-        );
-      await second('pointerdown', v.yOf[pitches[pitches.length - 1]]);
-      await second('pointermove', v.yOf[pitches[pitches.length - 1]] - 5);
+      // a second press, while the first is down, takes the note; when it lifts, the first has
+      // it back. (The first is the mouse; the second a finger, by touch events where the
+      // browser has them and by pointer events where it has not.)
+      const top = pitches[pitches.length - 1];
+      const byTouch = await page.evaluate(() => 'ontouchstart' in window);
+      const second = (kind, y) =>
+        byTouch
+          ? fakeTouch(page, { down: 'touchstart', move: 'touchmove', up: 'touchend' }[kind], [77, x + 60, y], kind === 'up' ? [] : [[77, x + 60, y]])
+          : page.evaluate(
+              ([type, buttons, x, y]) =>
+                document.querySelector('#stage').dispatchEvent(new PointerEvent(type, { pointerId: 77, pointerType: 'touch', buttons, clientX: x, clientY: y, bubbles: true, cancelable: true })),
+              [{ down: 'pointerdown', move: 'pointermove', up: 'pointerup' }[kind], kind === 'up' ? 0 : 1, x + 60, y],
+            );
+      await second('down', v.yOf[top]);
       let w = await look(page);
-      const unmoved = w.touch.on && Math.abs(w.touch.midi - note) < 0.08;
-      await second('pointerup', v.yOf[pitches[pitches.length - 1]]);
+      const took = w.touch.on && Math.abs(w.touch.midi - top) < 0.08;
+      await second('move', v.yOf[top - 1]);
       w = await look(page);
-      out.push([`strip, ${tag}: a second finger neither moves the note nor ends it`, unmoved && w.touch.on && Math.abs(w.touch.midi - note) < 0.08, `${w.touch.on} ${w.touch.midi.toFixed(3)}`]);
+      const slid = w.touch.on && Math.abs(w.touch.midi - (top - 1)) < 0.08;
+      await second('up', v.yOf[top - 1]);
+      w = await look(page);
+      out.push([
+        `strip, ${tag}: a second finger takes the note and slides it; when it lifts, the first press has the note back (${byTouch ? 'touch' : 'pointer'} events)`,
+        took && slid && w.touch.on && Math.abs(w.touch.midi - note) < 0.08,
+        `took ${took}, slid ${slid}, then ${w.touch.on} ${w.touch.midi.toFixed(3)} for ${note}`,
+      ]);
 
       // slide: the pitch follows the finger with no steps, and stops at the end of the strip
       const between = (v.yOf[pitches[1]] + v.yOf[pitches[2]]) / 2;
@@ -1350,7 +1384,7 @@ async function flowEmbedded() {
   const host = await serveDir(hostDir);
   try {
     for (const variant of ['sandboxed', 'plain']) {
-      const browser = await chromium.launch({ args: BASE_ARGS });
+      const browser = await launch({ args: BASE_ARGS });
       try {
         const context = await browser.newContext({ viewport: { width: 390, height: 780 }, deviceScaleFactor: 1, hasTouch: true });
         const page = await context.newPage();
@@ -1871,7 +1905,7 @@ async function flowLockedDown() {
   ];
   try {
     for (const [tag, url] of pages) {
-      const browser = await chromium.launch({ args: BASE_ARGS });
+      const browser = await launch({ args: BASE_ARGS });
       try {
         const context = await browser.newContext({ viewport: { width: 640, height: 400 }, deviceScaleFactor: 1 });
         const page = await context.newPage();
@@ -1954,7 +1988,7 @@ async function flowLockedDown() {
   }
 
   // The handle these tests steer the game by exists only in a browser under automation.
-  const browser = await chromium.launch({ args: [...BASE_ARGS, '--disable-blink-features=AutomationControlled'] });
+  const browser = await launch({ args: [...BASE_ARGS, '--disable-blink-features=AutomationControlled'] });
   try {
     const page = await (await browser.newContext({ viewport: { width: 640, height: 400 } })).newPage();
     await page.goto(pageUrl);
@@ -1963,6 +1997,180 @@ async function flowLockedDown() {
     out.push(['an ordinary browser: the game runs and the test handle is not there', plain.webdriver === false && plain.handle === 'undefined' && plain.old === 'undefined' && plain.cards === songs.length, JSON.stringify(plain)]);
   } finally {
     await browser.close();
+  }
+  return out;
+}
+
+// Real fingers. Everything above steers with the mouse; a phone sends touch events, and those
+// are what the game goes by wherever a browser has them (src/main.js, src/fingers.js).
+async function flowFingers() {
+  const out = [];
+  const song = songById(JBC);
+  const pitches = [...new Set(song.notes.map((n) => n.midi))].sort((a, b) => a - b);
+  const s = await open({ viewport: { width: 390, height: 780 }, touch: true });
+  try {
+    const { page } = s;
+    const cdp = await page.context().newCDPSession(page);
+    // what Chromium's own touch screen sends: touch events and pointer events both, as a phone does
+    const touch = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([id, x, y]) => ({ id, x: Math.round(x), y: Math.round(y) })) });
+    const look = () =>
+      page.evaluate(() => {
+        const z = window.__zx;
+        const r = z.renderer;
+        const s = r.strip;
+        return {
+          rect: r.stripRect(),
+          yOf: Object.fromEntries(s.marks.map((k) => [k.midi, (s.y + (s.hi + 0.5 - k.midi) * s.semi) / r.dpr])),
+          touch: { ...z.game.touch },
+          ship: z.game.shipMidi,
+          state: z.game.state,
+          down: z.fingers.list.map((f) => f.id),
+          playing: z.fingers.playing,
+          sounding: !!(z.audio._touch && z.audio._touch.on),
+          touchEvents: 'ontouchstart' in window,
+        };
+      });
+    await page.click('#modes button[data-mode="touch"]');
+    await page.click(`button.song[data-id="${song.id}"]`);
+    await page.waitForFunction(() => window.__zx.game.state === 'playing', null, { timeout: 20000 });
+    let v = await look();
+    const x = v.rect.x + v.rect.w / 2;
+    const [low, mid, high] = [pitches[0], pitches[1], pitches[pitches.length - 1]];
+    const at = (midi, want) => Math.abs(midi - want) < 0.12;
+    out.push(['fingers: this browser has touch events, as a phone has', v.touchEvents === true, '']);
+
+    // one finger: press, slide, lift
+    await touch('touchStart', [[0, x, v.yOf[mid]]]);
+    await sleep(120);
+    let w = await look();
+    out.push(['fingers: a press on the strip plays the note there, once (not once for each kind of event)', w.touch.on && at(w.touch.midi, mid) && w.down.length === 1 && /^t/.test(w.down[0]) && w.sounding, JSON.stringify({ touch: w.touch, down: w.down, sounding: w.sounding })]);
+    await page.waitForFunction((want) => Math.abs(window.__zx.game.shipMidi - want) < 0.15, mid, { timeout: 3000 }).catch(() => {});
+    w = await look();
+    out.push(['fingers: the ship flies to the finger', Math.abs(w.ship - mid) < 0.15, `${w.ship.toFixed(3)} for ${mid}`]);
+    await touch('touchMove', [[0, x + 3, v.yOf[high]]]);
+    await sleep(120);
+    w = await look();
+    out.push(['fingers: sliding moves the note', w.touch.on && at(w.touch.midi, high), `${w.touch.midi.toFixed(3)} for ${high}`]);
+    await page.waitForFunction((want) => Math.abs(window.__zx.game.shipMidi - want) < 0.15, high, { timeout: 3000 }).catch(() => {});
+    w = await look();
+    out.push(['fingers: and the ship follows the slide', Math.abs(w.ship - high) < 0.15, `${w.ship.toFixed(3)} for ${high}`]);
+
+    // a second finger takes the note, and slides it; when both lift the note ends
+    await touch('touchStart', [
+      [0, x + 3, v.yOf[high]],
+      [1, x + 150, v.yOf[low]],
+    ]);
+    await sleep(120);
+    w = await look();
+    out.push(['fingers: a second finger takes the note', w.touch.on && at(w.touch.midi, low) && w.down.length === 2, JSON.stringify({ touch: w.touch, down: w.down })]);
+    await touch('touchMove', [
+      [0, x + 3, v.yOf[high]],
+      [1, x + 150, v.yOf[mid]],
+    ]);
+    await sleep(120);
+    w = await look();
+    out.push(['fingers: and slides it, while the first finger stays where it is', w.touch.on && at(w.touch.midi, mid) && w.down.length === 2, JSON.stringify({ touch: w.touch, down: w.down })]);
+    await touch('touchEnd', []);
+    await sleep(120);
+    w = await look();
+    out.push(['fingers: when the fingers lift the note ends', w.touch.on === false && w.down.length === 0 && !w.sounding, JSON.stringify({ touch: w.touch, down: w.down, sounding: w.sounding })]);
+    // (Chromium's touch screen can only lift all of its fingers at once, so the lift of one
+    // of two is a made-up touch event: the first finger has the note back.)
+    await fakeTouch(page, 'touchstart', [81, x, v.yOf[high]], [[81, x, v.yOf[high]]]);
+    await fakeTouch(page, 'touchstart', [82, x + 150, v.yOf[low]], [
+      [81, x, v.yOf[high]],
+      [82, x + 150, v.yOf[low]],
+    ]);
+    w = await look();
+    const stolen = w.touch.on && at(w.touch.midi, low);
+    await fakeTouch(page, 'touchend', [82, x + 150, v.yOf[low]], [[81, x, v.yOf[high]]]);
+    w = await look();
+    out.push(['fingers: when the second finger lifts, the first has the note back', stolen && w.touch.on && at(w.touch.midi, high) && w.down.join() === 't81', JSON.stringify({ stolen, touch: w.touch, down: w.down })]);
+    await fakeTouch(page, 'touchend', [81, x, v.yOf[high]], []);
+    w = await look();
+    out.push(['fingers: and when that one lifts too the note ends', w.touch.on === false && w.down.length === 0 && !w.sounding, JSON.stringify({ touch: w.touch, down: w.down, sounding: w.sounding })]);
+
+    // a press at the very edge of the screen, where a phone's browser has gestures of its own
+    await touch('touchStart', [[0, 1, v.yOf[mid]]]);
+    await sleep(120);
+    w = await look();
+    out.push(['fingers: a press at the very edge of the screen plays', w.touch.on && at(w.touch.midi, mid), JSON.stringify(w.touch)]);
+    await touch('touchEnd', []);
+    await sleep(80);
+
+    // A lift the browser never reports. The next press must play all the same, and the note
+    // of the lost one must not be left sounding once nothing is on the screen.
+    const claimed = await fakeTouch(page, 'touchstart', [91, x, v.yOf[mid]], [[91, x, v.yOf[mid]]]);
+    out.push(['fingers: the page takes the press for itself (no scrolling, zooming or swiping away under it)', claimed === true, `${claimed}`]);
+    w = await look();
+    const first = w.touch.on && at(w.touch.midi, mid);
+    // ...finger 91 goes without a touchend; a new finger comes down, alone on the screen
+    await fakeTouch(page, 'touchstart', [92, x, v.yOf[high]], [[92, x, v.yOf[high]]]);
+    w = await look();
+    out.push(['fingers: after a lift that was never reported, the next press plays', first && w.touch.on && at(w.touch.midi, high) && w.down.join() === 't92', JSON.stringify({ first, touch: w.touch, down: w.down })]);
+    await fakeTouch(page, 'touchmove', [92, x, v.yOf[low]], [[92, x, v.yOf[low]]]);
+    w = await look();
+    out.push(['fingers: and slides', w.touch.on && at(w.touch.midi, low), JSON.stringify(w.touch)]);
+    await fakeTouch(page, 'touchend', [92, x, v.yOf[low]], []);
+    w = await look();
+    out.push(['fingers: and ends, with no note left sounding', w.touch.on === false && w.down.length === 0 && !w.sounding, JSON.stringify({ touch: w.touch, down: w.down, sounding: w.sounding })]);
+    // the same with the lift lost while another finger stays down: the list of fingers tells
+    await fakeTouch(page, 'touchstart', [93, x, v.yOf[mid]], [[93, x, v.yOf[mid]]]);
+    await fakeTouch(page, 'touchstart', [94, x + 150, v.yOf[high]], [
+      [93, x, v.yOf[mid]],
+      [94, x + 150, v.yOf[high]],
+    ]);
+    await fakeTouch(page, 'touchmove', [93, x, v.yOf[low]], [[93, x, v.yOf[low]]]); // 94 has gone without a word
+    w = await look();
+    out.push(['fingers: a finger that left without a word no longer holds the note', w.touch.on && at(w.touch.midi, low) && w.down.join() === 't93', JSON.stringify({ touch: w.touch, down: w.down })]);
+    await fakeTouch(page, 'touchcancel', [93, x, v.yOf[low]], []);
+    w = await look();
+    out.push(['fingers: a press the browser takes away (touchcancel) ends the note', w.touch.on === false && w.down.length === 0, JSON.stringify({ touch: w.touch, down: w.down })]);
+
+    // a finger that stays down through a pause plays on afterwards; one that lifts meanwhile does not
+    await touch('touchStart', [[0, x, v.yOf[mid]]]);
+    await sleep(80);
+    await page.evaluate(() => window.__zx.game.pause('user'));
+    w = await look();
+    const quiet = w.state === 'paused' && !w.sounding;
+    await page.evaluate(() => window.__zx.game.resume());
+    await sleep(80);
+    w = await look();
+    out.push(['fingers: a finger held through a pause plays on when the flight goes on', quiet && w.state === 'playing' && w.touch.on && w.sounding && at(w.touch.midi, mid), JSON.stringify({ quiet, state: w.state, touch: w.touch, sounding: w.sounding })]);
+    await page.evaluate(() => window.__zx.game.pause('user'));
+    await touch('touchEnd', []);
+    await page.evaluate(() => window.__zx.game.resume());
+    await sleep(80);
+    w = await look();
+    out.push(['fingers: a finger lifted during a pause is not playing when the flight goes on', w.state === 'playing' && w.touch.on === false && !w.sounding, JSON.stringify({ state: w.state, touch: w.touch, sounding: w.sounding })]);
+
+    // out of sight, every press is over: no lift is reported to a hidden page
+    await touch('touchStart', [[0, x, v.yOf[mid]]]);
+    await sleep(80);
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    w = await look();
+    out.push(['fingers: a page that goes out of sight lets go of every press', w.touch.on === false && w.down.length === 0 && w.state === 'paused', JSON.stringify({ touch: w.touch, down: w.down, state: w.state })]);
+    await page.evaluate(() => {
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await touch('touchEnd', []);
+
+    // the flight report says how the presses came in
+    const report = await page.evaluate(() => window.__zx.flightReportText());
+    const has = (re) => re.test(report);
+    out.push([
+      'fingers: the flight report says how the presses came in, and where the ship was for each note',
+      has(/touch input: fingers by touch events/) && has(/pitch strip: at the left edge, across \d+ to \d+/) && has(/events: .*touchstart \d+/) && has(/lift not reported/) && has(/song: a finger was down \d+% of the time/) && has(/# note beats finger +ship +down +first/),
+      report.split('\n').filter((l) => /touch input|pitch strip|events:|finger was down/.test(l)).join(' / '),
+    ]);
+    if (wantShots) fs.writeFileSync(path.join(work, 'fingers-report.txt'), report);
+    out.push(['fingers: no console errors', s.problems.length === 0, s.problems.join(' | ')]);
+  } finally {
+    await s.browser.close();
   }
   return out;
 }
@@ -1977,6 +2185,7 @@ const FLOWS = [
   ['menu', flowMenu],
   ['touch', flowTouch],
   ['strip', flowStrip],
+  ['fingers', flowFingers],
   ['keyboard-pause', flowKeyboardPause],
   ['listen', flowDemo],
   ['mic-refused', flowMicRefused],

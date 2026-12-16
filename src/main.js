@@ -9,7 +9,14 @@ import { builtInSongs, LEVELS } from './songs.js';
 import { parseMidi, midiParts, bestPart, melodyFromPart } from './midi.js';
 import { TOLERANCES, ST_NONE } from './scoring.js';
 import { midiToName } from './pitch.js';
+import { gateFor } from './tracker.js';
+import { flightReport } from './report.js';
+import { Fingers, InputLog } from './fingers.js';
 import { STORE_KEY, OLD_STORE_KEYS, MAX_OWN, cleanStore, cleanTitle, tuneToStored, storedToSong } from './store.js';
+
+// The build writes the version in (and the commit it was built from); run from source there is none.
+/* global ZX_VERSION */
+const VERSION = typeof ZX_VERSION === 'string' ? ZX_VERSION : 'from source';
 
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -85,6 +92,9 @@ let current = null; // song being played
 let wakeLock = null;
 let doneAt = 0;
 let toldEcho = false;
+let toldLoud = false;
+// A guide note this loud in the microphone (RMS, full scale = 1) is in the way of the player.
+const LOUD_ECHO = 0.15;
 let resumeTimer = 0;
 
 // ---- helpers ------------------------------------------------------------------
@@ -243,6 +253,7 @@ function renderMenu() {
 
 function showMenu() {
   game.stop();
+  fingers.clear();
   releaseMic();
   keepAwake(false);
   stopCountdown();
@@ -252,11 +263,11 @@ function showMenu() {
   $('#hud').hidden = true;
   $('#pill').hidden = true;
   hideSheets();
-  canvas.classList.remove('playing');
   renderMenu();
 }
 
 function hideSheets() {
+  reportFrom = null;
   for (const el of document.querySelectorAll('.sheet')) el.hidden = true;
   // The sound check is over, however it was left (its own button, or another sheet opening
   // over it): nothing listens any more. A flight being started has its own say (startSong).
@@ -304,12 +315,13 @@ async function startSong(song, modeOverride) {
   hideSheets();
   $('#hud').hidden = false;
   $('#hudTitle').textContent = song.title;
-  canvas.classList.add('playing');
   keepAwake(true);
   doneAt = 0;
   game.touch.on = false;
   game.touch.midi = song.minMidi; // where the touch / keyboard instrument starts
   held.clear();
+  fingers.clear(); // a finger still down from before plays again as soon as it moves
+  inputLog.start(performance.now());
   game.start(song, {
     mode,
     speed: settings.speed,
@@ -348,9 +360,15 @@ game.onEvent = (type, data) => {
     }
     showSheet('#pause');
     if (game.mode === 'mic') releaseMicSoon(); // a long pause does not keep the microphone; resuming opens it again
+  } else if (type === 'resume') {
+    applyFingers(); // the note of a finger that is still down sounds again; one that lifted meanwhile is over
   } else if (type === 'echo') {
     if (data.switchedGuide) toast('The guide sound is reaching the microphone, so it is using short pings for this run. Sustained guide needs headphones.', 6000);
-    else if (data.state === 'echo' && !toldEcho) {
+    else if (data.state === 'echo' && data.peak >= LOUD_ECHO && !toldLoud) {
+      // While a guide note is that loud in the microphone, the player cannot be told from it.
+      toldLoud = toldEcho = true;
+      toast('The speakers are loud in the microphone, so the ship can be late to each new note. Turning the volume down a little, or headphones, helps.', 7000);
+    } else if (data.state === 'echo' && !toldEcho) {
       toldEcho = true;
       toast('Speaker sound is reaching the microphone. It is being filtered out; headphones work best.', 5200);
     }
@@ -541,6 +559,91 @@ function showResults(r) {
   showSheet('#results');
 }
 
+// ---- the flight report ---------------------------------------------------------------
+
+// The last flight as numbers (src/report.js), for a player to copy and pass on. It is put
+// together when asked for, shown, and copied only at the press of the button.
+let reportFrom = null; // the sheet the report was opened from, to go back to
+
+function flightReportText() {
+  const song = game.song;
+  if (!song || !game.log) return '';
+  const o = game.opts;
+  return flightReport(game.log, {
+    version: VERSION,
+    agent: navigator.userAgent,
+    song,
+    mode: game.mode,
+    speed: o.speed,
+    bpm: song.bpm * o.speed,
+    spb: game.spb,
+    settings: `guide ${o.guide} at ${Math.round(o.guideVol * 100)}%, in tune within ${o.tolCents} cents, timing offset ${o.offsetMs} ms, metronome ${o.metronome ? 'on' : 'off'}`,
+    lines: diagnostics().split('\n'),
+    echo: game.echo,
+    pips: game.shortGuide,
+    results: game.results,
+    clock: audio.clock,
+    input: game.mode === 'touch' ? inputLines() : null,
+  });
+}
+
+// How the presses of the last flight reached the game: which kind of event they came by, where
+// the scene and the strip stood on the screen, and what the browser reported (see fingers.js).
+function inputLines() {
+  const px = (v) => Math.round(v);
+  const lines = [`touch input: ${touchEvents ? 'fingers by touch events, mouse and pen by pointer events' : 'by pointer events (this browser has no touch events)'}`];
+  const rect = canvas.getBoundingClientRect();
+  const i = renderer.insets;
+  lines.push(
+    `screen: window ${window.innerWidth}×${window.innerHeight}, scene ${px(rect.width)}×${px(rect.height)} at ${px(rect.left)},${px(rect.top)}, ` +
+      `pixel ratio ${Number((window.devicePixelRatio || 1).toFixed(2))} (drawn at ${renderer.dpr}), kept clear at the edges: top ${px(i.top)}, right ${px(i.right)}, bottom ${px(i.bottom)}, left ${px(i.left)}`,
+  );
+  const vv = window.visualViewport;
+  if (vv) lines.push(`view: ${px(vv.width)}×${px(vv.height)} at ${px(vv.offsetLeft)},${px(vv.offsetTop)}, zoom ${Number(vv.scale.toFixed(2))}`);
+  const s = renderer.stripRect();
+  lines.push(
+    s
+      ? `pitch strip: at the ${renderer.stripSide} edge, across ${px(s.x)} to ${px(s.x + s.w)}, down ${px(s.y)} to ${px(s.y + s.h)}, ${midiToName(renderer.strip.lo)} to ${midiToName(renderer.strip.hi)}`
+      : 'pitch strip: none (no room for one): the height of a press is the height of the ship',
+  );
+  return lines.concat(inputLog.lines());
+}
+
+function openReport(from) {
+  const text = flightReportText();
+  if (!text) return;
+  showSheet('#report');
+  reportFrom = from;
+  const box = $('#reportText');
+  box.value = text;
+  box.scrollTop = 0;
+}
+
+function closeReport() {
+  const back = reportFrom;
+  hideSheets();
+  if (back) showSheet(back);
+}
+
+async function copyReport() {
+  const box = $('#reportText');
+  let done = false;
+  try {
+    await navigator.clipboard.writeText(box.value);
+    done = true;
+  } catch {
+    // no clipboard for this page (an old browser, a viewer's frame): the older way
+    try {
+      box.focus();
+      box.select();
+      done = document.execCommand('copy');
+    } catch {
+      done = false;
+    }
+  }
+  toast(done ? 'Flight report copied.' : 'This page is not allowed to copy. Select the text and copy it by hand.', done ? 3000 : 6000);
+}
+
 // ---- adding a tune from a MIDI file -------------------------------------------------
 
 let pending = null; // { parsed, parts, tune } while the import sheet is open
@@ -659,12 +762,19 @@ async function openSoundCheck() {
 let checkSmooth = 0;
 let checkNote = null;
 let checkHold = 0;
-function updateSoundCheck() {
-  const r = mic.read(audio.now());
+const checkLevels = []; // the last few seconds of loudness, to tell the room's noise from playing
+function updateSoundCheck(t) {
+  const r = mic.read(audio.now(t));
   if (!r.fresh) return;
   checkSmooth += (Math.min(1, r.rms / 0.12) - checkSmooth) * 0.3;
   $('#checkLevel').style.transform = `scaleX(${Math.max(0.02, Math.sqrt(checkSmooth)).toFixed(3)})`;
-  if (r.freq > 0 && r.rms > 0.0045) {
+  // A note shows here if a flight would hear it: the same measure of loudness, set by the
+  // noise of the room (taken as the quietest stretch of the last few seconds).
+  checkLevels.push(r.fast);
+  if (checkLevels.length > 240) checkLevels.shift();
+  const quiet = checkLevels.slice().sort((a, b) => a - b)[Math.floor(checkLevels.length * 0.15)];
+  const need = gateFor(quiet);
+  if (r.freq > 0 && r.rms > need) {
     checkNote = r.midi;
     checkHold = performance.now();
   } else if (performance.now() - checkHold > 600) {
@@ -674,7 +784,7 @@ function updateSoundCheck() {
   const cents = $('#checkCents');
   if (checkNote === null) {
     name.textContent = '–';
-    cents.textContent = r.rms > 0.0045 ? 'sound, but no clear pitch' : 'play a note';
+    cents.textContent = r.rms > need ? 'sound, but no clear pitch' : r.freq > 0 && r.rms > need * 0.4 ? 'too quiet to count: come closer' : 'play a note';
   } else {
     const near = Math.round(checkNote);
     const c = Math.round((checkNote - near) * 100);
@@ -686,7 +796,7 @@ function updateSoundCheck() {
 function diagnostics() {
   const info = mic.info();
   const ctx = audio.ctx;
-  const lines = [];
+  const lines = [`version: ${VERSION}`];
   if (ctx) {
     lines.push(`audio: ${ctx.sampleRate} Hz, state ${ctx.state}`);
     lines.push(`output latency: ${Math.round(audio.outputLatency() * 1000)} ms (base ${Math.round((ctx.baseLatency || 0) * 1000)} ms)`);
@@ -705,6 +815,8 @@ function diagnostics() {
   }
   const e = game.echo;
   if (e && e.state !== 'unknown') lines.push(`speaker echo: ${e.state}${e.peak ? `, level ${e.peak.toFixed(3)}, delay ${Math.round(e.delay * 1000)} ms` : ''}`);
+  const room = game.room;
+  if (room) lines.push(`room noise: ${room.ambient.toFixed(4)}; a note has to reach ${room.gate.toFixed(4)}`);
   lines.push(`embedded: ${embedded}, mic allowed by page policy: ${micLikely}`);
   return lines.join('\n');
 }
@@ -763,7 +875,7 @@ function frame(ms) {
   }
   let f;
   if (screen === 'game' && game.state !== 'idle') {
-    game.update();
+    game.update(ms);
     let beat = game.beat;
     let speed = 0;
     if (game.state === 'done') {
@@ -800,47 +912,116 @@ function frame(ms) {
     tr.push({ beat, midi, st: ST_NONE });
     if (tr.length > 500) tr.splice(0, 100);
     f = { time: t, song: null, beat, shipMidi: midi, voiced: true, cents: 0, frameState: ST_NONE, targetIdx: 0, trail: tr, state: 'idle', mode: 'attract', showMeter: false, tilesPerSec: 1.6 };
-    if (checking) updateSoundCheck();
+    if (checking) updateSoundCheck(t);
   }
   renderer.draw(f);
 }
 
 // ---- input ------------------------------------------------------------------------
 
+// Touch mode's instrument. Which press plays is fingers.js's business; where the presses come
+// from is settled here.
+//
+// Fingers are read from touch events wherever the browser has them, and the mouse and the pen
+// from pointer events. Touch events are the older of the two and the ones an iPhone can be
+// relied on for. Every one of them lists the fingers that are on the screen, so a lift the
+// browser never reported is found out at the next event. And refusing their default action
+// keeps the browser's own gestures off the press: scrolling, zooming, selecting text, the
+// swipe from the edge of the screen back to the page before. (The strip stands at that edge.)
+// Pointer events can do neither: once the browser takes a touch for a gesture of its own they
+// only say that it is gone.
+const fingers = new Fingers();
+const inputLog = new InputLog();
+const held = new Set(); // the keys of the keyboard instrument that are down
+const touchEvents = 'ontouchstart' in window;
+const touchFlight = () => screen === 'game' && game.mode === 'touch';
+
 // What a press plays: the pitch at its height on the pitch strip, wherever across the screen it is.
-function pointerMidi(ev) {
+function pitchAtY(clientY) {
   const rect = canvas.getBoundingClientRect();
-  return renderer.pitchAt(ev.clientY - rect.top);
+  return renderer.pitchAt(clientY - rect.top);
 }
 
-// One finger plays. While it is down a second one changes nothing: a thumb resting on the
-// edge of a phone must not move the note, nor end it when it lifts.
-let finger = null;
-canvas.addEventListener('pointerdown', (ev) => {
-  if (screen !== 'game' || game.mode !== 'touch') return;
-  ev.preventDefault();
-  if (finger !== null && finger !== ev.pointerId && game.touch.on) return;
-  finger = ev.pointerId;
-  try {
-    canvas.setPointerCapture(ev.pointerId);
-  } catch {
-    /* fine without capture */
+// Sound what the fingers say. (A key that is held keeps the note when the last finger lifts.)
+function applyFingers() {
+  if (!touchFlight()) return;
+  if (fingers.on) game.setTouch(true, fingers.midi);
+  else game.setTouch(held.size > 0);
+}
+
+function noteInput(kind, id = '', y = NaN, midi = null) {
+  inputLog.add(performance.now(), kind, id, y, midi, fingers.list.length, fingers.playing);
+}
+
+// Every press is over: the page lost the screen, or a flight is starting or going on.
+function dropFingers(why) {
+  if (!fingers.on) return;
+  fingers.clear();
+  noteInput(why);
+  applyFingers();
+}
+
+function onTouch(ev) {
+  if (!touchFlight()) return;
+  if (ev.cancelable) ev.preventDefault(); // the press is the instrument's, not the browser's
+  // (the lists are gone through by number: not every browser lets a list of touches be looped over)
+  for (let i = 0; i < ev.changedTouches.length; i++) {
+    const t = ev.changedTouches[i];
+    const id = `t${t.identifier}`;
+    let midi = null;
+    if (ev.type === 'touchstart') fingers.press(id, (midi = pitchAtY(t.clientY)));
+    else if (ev.type === 'touchmove') fingers.slide(id, (midi = pitchAtY(t.clientY)));
+    else fingers.lift(id);
+    noteInput(ev.type, id, t.clientY, midi);
   }
-  game.setTouch(true, pointerMidi(ev));
+  // the browser's own list of the fingers on the screen: a press that is not on it has lifted
+  const down = new Set();
+  for (let i = 0; i < ev.touches.length; i++) down.add(`t${ev.touches[i].identifier}`);
+  for (const id of fingers.keep(down, 't')) noteInput('lift not reported', id);
+  applyFingers();
+}
+for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) canvas.addEventListener(type, onTouch, { passive: false });
+
+// The mouse and the pen; fingers too, in a browser that has no touch events.
+const byPointer = (ev) => !(touchEvents && ev.pointerType === 'touch');
+canvas.addEventListener('pointerdown', (ev) => {
+  if (!touchFlight() || !byPointer(ev)) return;
+  if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+  ev.preventDefault();
+  if (ev.pointerType !== 'touch') {
+    // a touch stays with the place it began at by itself; the mouse has to be held on to
+    try {
+      canvas.setPointerCapture(ev.pointerId);
+    } catch {
+      /* fine without capture */
+    }
+  }
+  const id = `p${ev.pointerId}`;
+  const midi = pitchAtY(ev.clientY);
+  fingers.press(id, midi);
+  noteInput(ev.type, id, ev.clientY, midi);
+  applyFingers();
 });
 canvas.addEventListener('pointermove', (ev) => {
-  if (screen !== 'game' || game.mode !== 'touch' || !game.touch.on || ev.pointerId !== finger) return;
-  game.setTouch(true, pointerMidi(ev));
+  const id = `p${ev.pointerId}`;
+  if (!touchFlight() || !byPointer(ev) || !fingers.has(id)) return;
+  // moving with no button down: it was let go somewhere the page never heard of
+  const midi = ev.buttons === 0 ? null : pitchAtY(ev.clientY);
+  if (ev.buttons === 0) fingers.lift(id);
+  else fingers.slide(id, midi);
+  noteInput(ev.buttons === 0 ? 'lift not reported' : ev.type, id, ev.clientY, midi);
+  applyFingers();
 });
-for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+for (const type of ['pointerup', 'pointercancel']) {
   canvas.addEventListener(type, (ev) => {
-    if (ev.pointerId !== finger) return;
-    finger = null;
-    if (game.mode === 'touch') game.setTouch(false);
+    const id = `p${ev.pointerId}`;
+    if (!byPointer(ev) || !fingers.lift(id)) return;
+    noteInput(ev.type, id, ev.clientY);
+    applyFingers();
   });
 }
+window.addEventListener('blur', () => dropFingers('window lost focus'));
 
-const held = new Set();
 document.addEventListener('keydown', (ev) => {
   if (screen !== 'game') return;
   if (ev.key === 'Escape' || ev.key === 'p' || ev.key === 'P') {
@@ -863,11 +1044,12 @@ document.addEventListener('keydown', (ev) => {
 });
 document.addEventListener('keyup', (ev) => {
   if (!held.delete(ev.key)) return;
-  if (held.size === 0 && game.mode === 'touch') game.setTouch(false);
+  if (held.size === 0 && game.mode === 'touch' && !fingers.on) game.setTouch(false);
 });
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
+    dropFingers('page hidden'); // no lift is reported to a page that is out of sight
     if (screen === 'game' && (game.state === 'countin' || game.state === 'playing')) game.pause('hidden');
     if (resuming) {
       // out of sight in the middle of "Resuming in 3": the flight stays paused
@@ -969,7 +1151,16 @@ $('#btnRestart').addEventListener('click', () => current && startSong(current, g
 for (const id of ['#btnQuit', '#btnSongs', '#problemBack']) $(id).addEventListener('click', showMenu);
 $('#diagBox').addEventListener('toggle', () => {
   $('#diag2').textContent = diagnostics();
+  $('#btnReportMenu').hidden = !game.log;
 });
+for (const b of document.querySelectorAll('.openReport')) {
+  b.addEventListener('click', () => {
+    const sheet = b.closest('.sheet');
+    openReport(sheet ? `#${sheet.id}` : null);
+  });
+}
+$('#btnCopyReport').addEventListener('click', copyReport);
+$('#btnReportDone').addEventListener('click', closeReport);
 
 // ---- boot -------------------------------------------------------------------------
 
@@ -986,4 +1177,4 @@ loadImage(window.ZX_ATLAS || 'atlas.png')
 
 // Handles for the automated tests (tests/e2e). They are set only in a browser that says it is
 // being driven by automation, so the page a visitor gets has none.
-if (navigator.webdriver) window.__zx = { game, audio, mic, renderer, songs, settings, store, startSong, showMenu, diagnostics };
+if (navigator.webdriver) window.__zx = { game, audio, mic, renderer, songs, settings, store, startSong, showMenu, diagnostics, flightReportText, fingers, inputLog };

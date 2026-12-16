@@ -115,6 +115,7 @@
     <details id="diagBox">
       <summary>Diagnostics</summary>
       <pre class="diag" id="diag2"></pre>
+      <button type="button" class="btn quiet openReport" id="btnReportMenu" hidden>Last flight report</button>
     </details>
 
     <p class="credits">Scenery from Kenney's Space Kit (CC0), holiday props drawn with Isomer (MIT). The built-in tunes are in the public domain. Nothing you play leaves this device.</p>
@@ -143,6 +144,7 @@
       <button type="button" class="btn primary" id="btnResume">Resume</button>
       <button type="button" class="btn" id="btnRestart">Start over</button>
       <button type="button" class="btn" id="btnQuit">Songs</button>
+      <button type="button" class="btn quiet openReport">Flight report</button>
     </div>
   </div>
 </div>
@@ -155,6 +157,7 @@
       <button type="button" class="btn primary" id="btnAgain">Play again</button>
       <button type="button" class="btn" id="btnSlower">Slower</button>
       <button type="button" class="btn" id="btnSongs">Songs</button>
+      <button type="button" class="btn quiet openReport">Flight report</button>
     </div>
   </div>
 </div>
@@ -185,6 +188,18 @@
     <div class="actions">
       <button type="button" class="btn primary" id="importAdd">Add song</button>
       <button type="button" class="btn" id="importCancel">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<div class="sheet" id="report" hidden>
+  <div class="box" role="dialog" aria-labelledby="reportTitle">
+    <h3 id="reportTitle">Flight report</h3>
+    <p class="fine">What the game made of this flight, as numbers: how loud each note arrived, which pitch was read, how evenly the pictures were drawn. No sound is recorded, and nothing is sent anywhere. If the ship did not follow you, copy this and pass it on to whoever is helping you.</p>
+    <textarea id="reportText" class="reportText" readonly rows="12" spellcheck="false" aria-label="Flight report"></textarea>
+    <div class="actions">
+      <button type="button" class="btn primary" id="btnCopyReport">Copy</button>
+      <button type="button" class="btn" id="btnReportDone">Close</button>
     </div>
   </div>
 </div>
