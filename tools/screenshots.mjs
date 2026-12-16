@@ -94,7 +94,8 @@ async function reach(page, index) {
   await page.waitForTimeout(450);
 }
 
-const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
+// ZAXXATONE_CHROMIUM names a browser to use instead of the one Playwright installs for itself.
+const browser = await chromium.launch({ executablePath: process.env.ZAXXATONE_CHROMIUM || undefined, args: ['--autoplay-policy=no-user-gesture-required'] });
 try {
   // 1. the song list, as the game opens on a phone
   const phone = await open(browser, PHONE);

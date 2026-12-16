@@ -6,6 +6,7 @@
 // freezes the clock, so everything already scheduled stays in step.
 
 import { midiToFreq } from './pitch.js';
+import { SmoothClock } from './clock.js';
 
 const AC = typeof window !== 'undefined' ? window.AudioContext || window.webkitAudioContext : null;
 
@@ -43,6 +44,28 @@ export function audioSessionType() {
   }
 }
 
+// The shape of each voice. They are written down once, here, because the simulated flights
+// (tests/sim/flight.mjs) render the same sounds without a browser.
+//   level: gain at the top of the attack. attack, decay, length, fall: seconds.
+//   partials: [multiple of the note's frequency, relative level].
+export const PING_SHAPE = {
+  level: 0.42,
+  attack: 0.004,
+  decay: 0.085,
+  length: 0.75,
+  partials: [
+    [1, 1],
+    [2, 0.32],
+    [3, 0.1],
+  ],
+};
+// The guide note while the microphone is listening: the same note, gone in a third of the
+// time. However loud it arrives at the microphone, it is out of the way before the player
+// has had time to answer it, so the game does not have to wait long to trust what it hears.
+export const PIP_SHAPE = { ...PING_SHAPE, level: 0.5, decay: 0.03, length: 0.3 };
+export const HOLD_SHAPE = { level: 0.2, attack: 0.025, sustain: 0.14 };
+export const TICK_SHAPE = { level: 0.32, accentLevel: 0.5, hz: 2300, accentHz: 3400, q: 1.4, fall: 0.05, length: 0.08 };
+
 export function countInBeats(song) {
   const bars = song.pickup > 0 ? 2 : Math.ceil(4 / song.beatsPerBar);
   return bars * song.beatsPerBar - song.pickup;
@@ -58,9 +81,8 @@ export class AudioEngine {
     this.ctx = null;
     this.master = null;
     this.run = null;
-    this._ct = -1;
-    this._pn = 0;
-    this._mono = 0;
+    this.clock = new SmoothClock();
+    this._lat = 0;
     this._touch = null;
   }
 
@@ -89,22 +111,13 @@ export class AudioEngine {
     return this.ctx;
   }
 
-  // Audio clock in seconds, smoothed: currentTime only advances once per audio
-  // callback (coarsely on some phones), so extrapolate with the wall clock.
-  now() {
+  // The song's clock in seconds: the audio clock, made even (see clock.js).
+  // wall: the moment to tell the time for, in seconds on the page's clock. The frame loop
+  // passes the time of the picture it is drawing; left out, it is the present.
+  now(wall = performance.now() / 1000) {
     const ctx = this.ctx;
     if (!ctx) return 0;
-    const ct = ctx.currentTime;
-    const pn = performance.now() / 1000;
-    if (ct !== this._ct) {
-      this._ct = ct;
-      this._pn = pn;
-    }
-    let t = ct;
-    if (ctx.state === 'running') t += Math.min(0.05, Math.max(0, pn - this._pn));
-    if (t < this._mono && this._mono - t < 0.06) t = this._mono; // never step backwards
-    this._mono = t;
-    return t;
+    return ctx.state === 'running' ? this.clock.read(ctx.currentTime, wall) : this.clock.hold(ctx.currentTime);
   }
 
   // Seconds between scheduling a sound and hearing it. Not every browser reports it.
@@ -114,12 +127,17 @@ export class AudioEngine {
     let v = c.outputLatency;
     if (!(v > 0.001 && v < 1)) v = c.baseLatency;
     if (!(v > 0.001 && v < 1)) v = 0.02;
-    return v;
+    // Some browsers report a figure that wanders by a millisecond or two from one reading to
+    // the next. The scene is drawn that much earlier or later, so the wandering is evened out;
+    // a real change (another output device) is taken at once.
+    if (!(Math.abs(v - this._lat) < 0.02)) this._lat = v;
+    else this._lat += (v - this._lat) * 0.05;
+    return this._lat;
   }
 
   _makeNoise() {
     const ctx = this.ctx;
-    const len = Math.floor(ctx.sampleRate * 0.08);
+    const len = Math.floor(ctx.sampleRate * TICK_SHAPE.length);
     const buf = ctx.createBuffer(1, len, ctx.sampleRate);
     const d = buf.getChannelData(0);
     let seed = 12345;
@@ -134,20 +152,15 @@ export class AudioEngine {
 
   // Music-box note: clear pitch at the start, gone within about 0.4 s, so it
   // gives the player the note without ringing on in the microphone.
-  ping(midi, when, vel = 1, dest = this.master) {
+  ping(midi, when, vel = 1, dest = this.master, shape = PING_SHAPE) {
     const ctx = this.ctx;
     const f = midiToFreq(midi);
     const env = ctx.createGain();
     env.gain.setValueAtTime(0.0001, when);
-    env.gain.exponentialRampToValueAtTime(0.42 * vel, when + 0.004);
-    env.gain.setTargetAtTime(0.0001, when + 0.004, 0.085);
+    env.gain.exponentialRampToValueAtTime(shape.level * vel, when + shape.attack);
+    env.gain.setTargetAtTime(0.0001, when + shape.attack, shape.decay);
     env.connect(dest);
-    const parts = [
-      [1, 1],
-      [2, 0.32],
-      [3, 0.1],
-    ];
-    for (const [mult, amp] of parts) {
+    for (const [mult, amp] of shape.partials) {
       if (f * mult > ctx.sampleRate * 0.45) continue;
       const o = ctx.createOscillator();
       o.type = 'sine';
@@ -156,7 +169,7 @@ export class AudioEngine {
       g.gain.value = amp;
       o.connect(g).connect(env);
       o.start(when);
-      o.stop(when + 0.75);
+      o.stop(when + shape.length);
     }
   }
 
@@ -173,8 +186,8 @@ export class AudioEngine {
     const env = ctx.createGain();
     const end = when + Math.max(0.08, dur - 0.03);
     env.gain.setValueAtTime(0.0001, when);
-    env.gain.exponentialRampToValueAtTime(0.2 * vel, when + 0.025);
-    env.gain.setTargetAtTime(0.14 * vel, when + 0.03, 0.2);
+    env.gain.exponentialRampToValueAtTime(HOLD_SHAPE.level * vel, when + HOLD_SHAPE.attack);
+    env.gain.setTargetAtTime(HOLD_SHAPE.sustain * vel, when + 0.03, 0.2);
     env.gain.setTargetAtTime(0.0001, end, 0.03);
     o.connect(lp).connect(env).connect(dest);
     o.start(when);
@@ -188,15 +201,15 @@ export class AudioEngine {
     src.buffer = this._noise;
     const bp = ctx.createBiquadFilter();
     bp.type = 'bandpass';
-    bp.frequency.value = accent ? 3400 : 2300;
-    bp.Q.value = 1.4;
+    bp.frequency.value = accent ? TICK_SHAPE.accentHz : TICK_SHAPE.hz;
+    bp.Q.value = TICK_SHAPE.q;
     const env = ctx.createGain();
     env.gain.setValueAtTime(0.0001, when);
-    env.gain.exponentialRampToValueAtTime((accent ? 0.5 : 0.32) * vel, when + 0.002);
-    env.gain.exponentialRampToValueAtTime(0.0001, when + 0.05);
+    env.gain.exponentialRampToValueAtTime((accent ? TICK_SHAPE.accentLevel : TICK_SHAPE.level) * vel, when + 0.002);
+    env.gain.exponentialRampToValueAtTime(0.0001, when + TICK_SHAPE.fall);
     src.connect(bp).connect(env).connect(dest);
     src.start(when);
-    src.stop(when + 0.08);
+    src.stop(when + TICK_SHAPE.length);
   }
 
   // ---- built-in instrument for touch mode ----------------------------------
@@ -235,7 +248,8 @@ export class AudioEngine {
 
   // opts: speed (0.5..1), guide ('ping' | 'hold' | 'off'), guideVol (0..1),
   //       metronome (bool), startPing (bool: sound the first note on each count-in beat),
-  //       onPing(time, isCountIn): called for every pitched guide sound as it is scheduled.
+  //       pips (bool: the pings are the short ones, for when the microphone is listening),
+  //       onPing(time, isCountIn, midi): called for every pitched guide sound as it is scheduled.
   startRun(song, opts) {
     this.stopRun();
     const ctx = this.ctx;
@@ -265,7 +279,8 @@ export class AudioEngine {
     }
     events.sort((a, b) => a.t - b.t);
 
-    const run = { bus, guide, events, next: 0, t0, beat0, spb, countIn, onPing: opts.onPing, timer: 0, endTime: beat0 + song.totalBeats * spb };
+    const shape = opts.pips ? PIP_SHAPE : PING_SHAPE;
+    const run = { bus, guide, events, next: 0, t0, beat0, spb, countIn, shape, onPing: opts.onPing, timer: 0, endTime: beat0 + song.totalBeats * spb };
     run.timer = setInterval(() => this._pump(), 40);
     this.run = run;
     this._pump();
@@ -284,11 +299,11 @@ export class AudioEngine {
       if (ev.kind === 'tick') {
         this.tick(t, ev.accent, ev.soft ? 0.45 : 1, run.bus);
       } else if (ev.kind === 'ping') {
-        this.ping(ev.midi, t, 1, run.guide);
-        if (run.onPing) run.onPing(t, !!ev.countIn);
+        this.ping(ev.midi, t, 1, run.guide, run.shape);
+        if (run.onPing) run.onPing(t, !!ev.countIn, ev.midi);
       } else if (ev.kind === 'hold') {
         this.hold(ev.midi, t, ev.dur, 1, run.guide);
-        if (run.onPing) run.onPing(t, false);
+        if (run.onPing) run.onPing(t, false, ev.midi);
       }
     }
   }
@@ -322,6 +337,17 @@ export class AudioEngine {
     }
   }
 
+  // The sound stopped although nobody paused it: ask the browser to start it again, and make
+  // nothing of the answer (the game pauses the flight if the sound stays away).
+  nudge() {
+    try {
+      const asked = this.ctx && this.ctx.state !== 'running' ? this.ctx.resume() : null;
+      if (asked && asked.catch) asked.catch(() => {});
+    } catch {
+      /* not allowed now */
+    }
+  }
+
   async resume() {
     if (this.ctx && this.ctx.state !== 'running') {
       try {
@@ -330,7 +356,7 @@ export class AudioEngine {
         /* needs a gesture */
       }
     }
-    this._ct = -1;
+    this.clock.reset();
   }
 
   // A little rising figure for the results screen.

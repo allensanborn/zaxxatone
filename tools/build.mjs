@@ -16,6 +16,7 @@
 //                                  page and applies its own policy (a Claude artifact, say).
 //                                  The page's policy would refuse the viewer's scripts.
 import { build } from 'esbuild';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile, writeFile, mkdir, copyFile, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -28,9 +29,27 @@ const stop = (why) => {
   process.exit(1);
 };
 
+const pkg = JSON.parse(await readFile(at('package.json'), 'utf8'));
+
+// Which commit this is built from, for the page to say in its diagnostics and flight report
+// (so that a report says which game it came from). Empty where there is no way to tell.
+function builtFrom() {
+  let id = process.env.GITHUB_SHA || '';
+  if (!id) {
+    try {
+      id = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    } catch {
+      id = '';
+    }
+  }
+  return /^[0-9a-f]{40}$/.test(id) ? id.slice(0, 7) : '';
+}
+const commit = builtFrom();
+
 const result = await build({
   entryPoints: [at('src/main.js')],
   bundle: true,
+  define: { ZX_VERSION: JSON.stringify(commit ? `${pkg.version} (${commit})` : pkg.version) },
   format: 'iife',
   // Safari 15 and later (September 2021). esbuild 0.28 refuses to build this code for Safari 14
   // ("transforming destructuring ... is not supported yet"); with esbuild 0.25 the two targets
@@ -43,7 +62,6 @@ const result = await build({
   logLevel: 'warning',
 });
 
-const pkg = JSON.parse(await readFile(at('package.json'), 'utf8'));
 const isomerVersion = JSON.parse(await readFile(at('node_modules/isomer/package.json'), 'utf8')).version;
 const ownLicense = (await readFile(at('LICENSE'), 'utf8')).trim();
 const isomerLicense = (await readFile(at('node_modules/isomer/LICENSE'), 'utf8')).trim();

@@ -8,8 +8,11 @@ import { midiToFreq } from '../../src/pitch.js';
 //       silence before each new note), glideTau (s: how fast the pitch slides to a new
 //       note), vibrato (cents), amp, noise (rms), kind, countInHold (s: also play the
 //       first note for this long before beat 0, as an eager player does),
-//       jitter (cents: each note lands this far off at most, at random)
-// Returns { samples: Float32Array, lead: seconds of audio before beat 0 }.
+//       jitter (cents: each note lands this far off at most, at random),
+//       hold (1: the share of each note that is sounded; small values are taps),
+//       swell (0: how much of a note's loudness comes only towards its end, 0 to 1)
+// Returns { samples: Float32Array, lead: seconds of audio before beat 0,
+//           spans: what was played, as [{ midi, start, end }] in seconds of that audio }.
 export function renderPerformance(song, opts) {
   const sr = opts.sampleRate;
   const spb = 60 / (song.bpm * (opts.speed ?? 1));
@@ -20,6 +23,8 @@ export function renderPerformance(song, opts) {
   const vib = (opts.vibrato ?? 6) / 100;
   const amp = opts.amp ?? 0.25;
   const lead = opts.countInHold ?? 0;
+  const hold = opts.hold ?? 1;
+  const swell = opts.swell ?? 0;
 
   const rand = mulberry32(opts.seed ?? 7);
   const jitter = (opts.jitter ?? 0) / 100;
@@ -31,6 +36,7 @@ export function renderPerformance(song, opts) {
   if (lead > 0) spans.unshift({ midi: song.notes[0].midi, start: 0.02, end: lead - 0.08 });
   for (let i = 0; i < spans.length - 1; i++) spans[i].end = Math.min(spans[i].end, spans[i + 1].start - gap);
   spans[spans.length - 1].end -= gap;
+  if (hold < 1) for (const s of spans) s.end = s.start + (s.end - s.start) * hold;
 
   let k = 0;
   const at = (t) => {
@@ -48,12 +54,13 @@ export function renderPerformance(song, opts) {
   const ampAt = (t) => {
     const s = at(t);
     if (!s) return 0;
-    return amp * Math.min(1, (t - s.start) / 0.012, (s.end - t) / 0.015);
+    const grown = 1 - swell + (swell * (t - s.start)) / (s.end - s.start);
+    return amp * grown * Math.min(1, (t - s.start) / 0.012, (s.end - t) / 0.015);
   };
 
   const seconds = lead + (song.totalBeats + 1) * spb;
   const samples = renderTone({ sampleRate: sr, seconds, kind: opts.kind ?? 'otama', freqAt, ampAt, noise: opts.noise ?? 0.002, seed: opts.seed ?? 7 });
-  return { samples, lead };
+  return { samples, lead, spans };
 }
 
 export function toBase64(float32) {

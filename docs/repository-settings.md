@@ -83,6 +83,8 @@ The first run on GitHub, on 15 December 2026, with the repository private and no
 
 The first published run came later the same day, once the repository was public, and scored the same, check for check. Pages, private vulnerability reporting, secret scanning and the two rulesets for release tags were on by then, none of which Scorecard scores; the ruleset for `main` was imported twenty seconds after that run read the branch, so Branch-Protection still read 0. The published result is at <https://scorecard.dev/viewer/?uri=github.com/allensanborn/zaxxatone>, and the four checks that scored 0 were also filed under Security → Code scanning.
 
+A run later that day, the last one a push started, scored 7.5. Branch-Protection read 4 with the ruleset for `main` in place, CI-Tests 10 now that changes arrive as pull requests, and CII-Best-Practices 2. Code-Review and Maintained still read 0 and Contributors 3; every other check that was scored read 10.
+
 Branch-Protection would read 8 instead of 4 if the ruleset asked for one approval and exempted the owner from it. That would score better and protect nothing, so the ruleset here does not do it.
 
 ## Things that are pinned by hand

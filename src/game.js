@@ -9,12 +9,30 @@
 // The round trip is measured from the count-in pings when the microphone can
 // hear the speakers; otherwise a typical figure is assumed. A manual offset
 // in the settings covers what cannot be measured (Bluetooth, mostly).
+//
+// The game's own sound in the microphone. When the speakers can be heard by the
+// microphone, every guide note comes back as an echo at the very pitch the player is
+// asked for. Three things keep it from being taken for the player:
+//   - the guide notes are short while the microphone listens (see PIP_SHAPE in audio.js),
+//     so an echo is over about a tenth of a second after its note;
+//   - the echo's shape is measured from the count-in notes, and a sound has to stand clear
+//     of it to count;
+//   - a sound at a guide note's own pitch, just after that note, also has to stand clear of
+//     what is left of the note as it was heard (see EchoTail in tracker.js);
+//   - until it has been measured, a sound at a guide note's pitch only counts once it has
+//     lasted longer than a guide note does.
+// With no echo (headphones) none of this is in the way, and the guide notes ring on.
+// How loud a note has to be is a separate matter, and goes by the noise of the room alone.
 
-import { PitchTracker, BleedModel, calibrateBleed } from './tracker.js';
+import { PitchTracker, BleedModel, PingGuard, EchoTail, calibrateBleed, gateFor, echoFloor } from './tracker.js';
+import { PING_SHAPE, PIP_SHAPE } from './audio.js';
 import { Scorer, ST_NONE, ST_IN } from './scoring.js';
 import { nextNoteIndex, noteIndexAt } from './songs.js';
+import { FlightLog, WHY } from './report.js';
 
 const TRAIL_MAX = 900;
+// The longest the echo of a short guide note takes to sink to under a third of its loudest.
+const PIP_FALL = 0.15;
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -37,6 +55,8 @@ export class Game {
     this.inject = null; // test seam, see _attachInjected
     this.touch = { on: false, midi: 60 };
     this.results = null;
+    this.log = null; // the last flight in numbers: see report.js
+    this.room = null; // { ambient, floor, gate }: the room's noise, once a flight has measured it
     this._reset();
   }
 
@@ -56,6 +76,8 @@ export class Game {
     this._lastWall = 0;
     this._closedSeen = -1;
     this._calib = null;
+    this._guard = null;
+    this._tail = null;
     this._stalled = 0;
     this._hint = 0;
     this.echo = { state: 'unknown', peak: 0, delay: 0 };
@@ -79,8 +101,14 @@ export class Game {
     this.tracker = new PitchTracker();
     this.tracker.setRange(song.minMidi, song.maxMidi);
     this.bleed.clear();
+    this.log = new FlightLog();
+    this.room = null;
 
-    this._calib = usesMic ? { samples: [], pings: [], done: false, ambient: [] } : null;
+    // What the count-in is listened to for: the level at every analysis, and when each of its
+    // guide notes was sounded.
+    this._calib = usesMic ? { done: false, samples: [], pings: [] } : null;
+    this._guard = usesMic ? new PingGuard() : null;
+    this._tail = usesMic ? new EchoTail() : null;
     const guide = listen && opts.guide === 'off' ? 'ping' : opts.guide;
     const run = audio.startRun(song, {
       speed: opts.speed,
@@ -88,9 +116,12 @@ export class Game {
       guideVol: listen ? Math.max(opts.guideVol, 0.6) : opts.guideVol,
       metronome: opts.metronome,
       startPing: true,
-      onPing: (t, isCountIn) => {
-        if (isCountIn && this._calib) this._calib.pings.push(t);
+      pips: usesMic, // short guide notes until the count-in has shown that there is no echo
+      onPing: (t, isCountIn, midi) => {
         this.bleed.addOnset(t);
+        if (this._calib && !this._calib.done) this._calib.pings.push(t);
+        if (this._guard) this._guard.addPing(t, midi);
+        if (this._tail) this._tail.add(t, midi);
       },
     });
     this.run = run;
@@ -174,6 +205,7 @@ export class Game {
     this._lastT = -1;
     this._stalled = 0;
     this._lastWall = performance.now();
+    if (this.log) this.log.gap();
     this.state = this._resumeTo || 'playing';
     this.onEvent('resume');
   }
@@ -182,6 +214,11 @@ export class Game {
   // then the game cannot tell the player's sound from its own.
   get checking() {
     return !!(this._calib && !this._calib.done);
+  }
+
+  // Are the guide notes of this flight the short ones (see _setEcho)?
+  get shortGuide() {
+    return !!(this.run && this.run.shape === PIP_SHAPE);
   }
 
   // Touch / keyboard instrument. midi may be fractional.
@@ -207,17 +244,21 @@ export class Game {
     return this.scorer && i <= this.scorer.closed ? Math.max(0, this.scorer.noteRatio(i)) : -1;
   }
 
-  update() {
+  // wall: the time of the picture being drawn, in milliseconds on the page's clock (what
+  // requestAnimationFrame hands over); the present if left out.
+  update(wall = performance.now()) {
     if (this.state !== 'countin' && this.state !== 'playing') return;
     const audio = this.audio;
     const run = this.run;
     const song = this.song;
-    const wall = performance.now();
     const wallDt = clamp((wall - this._lastWall) / 1000, 0, 0.1);
     this._lastWall = wall;
 
     // The audio clock stopped under us (phone call, another app took the audio): pause.
     if (audio.ctx.state !== 'running') {
+      // Once, first, ask for it back: a phone can stop the sound for a moment of its own
+      // accord (when the microphone is let go, say) and not start it again by itself.
+      if (this._stalled === 0) audio.nudge();
       this._stalled += wallDt;
       if (this._stalled > 0.4) this.pause('interrupted');
       return;
@@ -228,7 +269,8 @@ export class Game {
       return;
     }
 
-    const now = audio.now();
+    const now = audio.now(wall / 1000);
+    this.log.frame(wall, now);
     const beat = (now - audio.outputLatency() - run.beat0) / run.spb;
     this.beat = beat;
     if (this.state === 'countin') {
@@ -241,7 +283,7 @@ export class Game {
     this.targetIdx = nextNoteIndex(song, Math.max(beat, 0), this.targetIdx);
 
     if (this.mode === 'mic') this._updateMic(now);
-    else if (this.mode === 'touch') this._updateTouch(beat, wallDt);
+    else if (this.mode === 'touch') this._updateTouch(now, beat, wallDt);
     else this._updateListen(beat, wallDt);
 
     // notes that have just finished
@@ -272,19 +314,31 @@ export class Game {
     const dt = this._lastT < 0 ? 0.016 : clamp(now - this._lastT, 0, 0.1);
     this._lastT = now;
 
+    // The count-in is listened to for the noise of the room and the echo of the guide notes.
     const cal = this._calib;
-    if (cal && !cal.done) {
-      if (now < run.t0 - 0.05) cal.ambient.push(r.fast);
+    if (!cal.done) {
       cal.samples.push({ t: now, rms: r.fast });
       const lastPing = run.beat0 - run.spb;
-      if (now >= Math.min(lastPing + 0.5, run.beat0 + 0.02)) this._finishCalibration();
+      if (now >= Math.min(lastPing + 0.5, run.beat0 + 0.02)) this._finishCalibration(now);
     }
 
     const beatJ = (now - this.judgeLag() - run.beat0) / run.spb;
     this._hint = nextNoteIndex(song, Math.max(beatJ, 0), this._hint);
     const target = song.notes[this._hint].midi;
     const tk = this.tracker;
-    tk.update(now, dt, r, target, this.bleed.at(now));
+    const b = this.bleed;
+    const heard = r.freq > 0 ? r.midi : null;
+    // The game's own sound, as a level this reading has to stand clear of: the echo as the
+    // count-in showed it, and what is left of the guide note just sounded, if the reading is
+    // at that note's pitch.
+    let echo = 0;
+    if (b.valid && b.peak > 0) {
+      echo = Math.max(b.over(now, this.mic.windowSec || 0.043), this._tail.need(now, heard, r.rms, b.delay) / tk.bleedMargin);
+    }
+    // Until the count-in has shown how the guide notes come back, they are told by their
+    // pitch and by how short they are.
+    const doubt = !cal.done && this._guard.doubt(now, heard, r.rms);
+    tk.update(now, dt, r, target, echo, doubt, this._guard.near(now));
     this.voiced = tk.voiced;
     if (tk.display !== null) this.shipMidi = tk.display;
 
@@ -294,44 +348,57 @@ export class Game {
     // With no note due (the count-in, a rest) the reading is against the note coming up.
     this.cents = st !== ST_NONE ? this.scorer.lastCents : tk.voiced ? (tk.midi - target) * 100 : 0;
     this._pushTrail(beatJ, tk.voiced ? tk.display : null, st);
+    this.log.add(now, beatJ, r.rms, heard === null ? NaN : heard, tk.need, echo, WHY.indexOf(tk.why), tk.why ? NaN : tk.midi, this.shipMidi ?? NaN);
   }
 
-  _finishCalibration() {
+  // The count-in is over: how noisy is the room, and do the guide notes reach the microphone?
+  _finishCalibration(now) {
     const cal = this._calib;
     cal.done = true;
-    const amb = cal.ambient.slice().sort((a, b) => a - b);
-    const ambient = amb.length ? amb[Math.floor(amb.length / 2)] : 0;
-    const res = calibrateBleed(cal.samples, cal.pings, ambient);
+    // The room's own noise is the level of the quiet moments: the low end of everything heard
+    // since the flight began, guide notes and all. (Not the moment before the count-in alone:
+    // that is when the player has just tapped "start", and a tap is loud in a phone's
+    // microphone.)
+    const levels = cal.samples.map((x) => x.rms).sort((a, b) => a - b);
+    const ambient = levels.length ? levels[Math.floor(levels.length * 0.15)] : 0;
+    // How loud a note has to be goes by that noise alone, whatever the speakers do: a quiet
+    // instrument in a quiet room is heard. (The echo is kept out by its own measure.)
+    if (levels.length >= 8) this.tracker.gate = gateFor(ambient);
+    this.room = { ambient, floor: echoFloor(ambient), gate: this.tracker.gate };
+    const res = calibrateBleed(cal.samples, cal.pings, ambient, now, PIP_FALL);
+    cal.samples = cal.pings = null;
+    this._setEcho(res);
+  }
+
+  // Go by what the count-in showed of the echo.
+  _setEcho(res) {
     const b = this.bleed;
-    // A quiet room with no echo: let a quiet microphone through. The gate stays above
-    // anything the echo measurement could have missed (it ignores peaks under 0.003).
-    if (res.valid && res.peak === 0 && amb.length >= 8) {
-      this.tracker.gate = clamp(ambient * 4, 0.0045, this.tracker.gate);
-    }
+    const run = this.run;
     if (res.valid) {
-      b.peak = res.peak;
-      b.delay = res.delay;
-      b.tau = res.tau;
-      b.valid = true;
-      this.lastGoodBleed = { peak: res.peak, delay: res.delay, tau: res.tau };
-      this.echo = { state: res.peak > 0 ? 'echo' : 'clean', peak: res.peak, delay: res.delay };
+      b.set(res);
+      this.lastGoodBleed = { peak: res.peak, delay: res.delay, tau: res.tau, env: res.env };
+      this.echo = { state: res.peak > 0 ? 'echo' : 'clean', peak: res.peak, delay: res.delay, env: res.env };
     } else if (this.lastGoodBleed) {
-      // The player was already playing during the count-in: reuse the last measurement.
-      Object.assign(b, this.lastGoodBleed, { valid: true });
-      this.echo = { state: 'reused', peak: b.peak, delay: b.delay };
+      // Somebody was already playing during the count-in: go by the last measurement.
+      b.set(this.lastGoodBleed);
+      this.echo = { state: 'reused', peak: b.peak, delay: b.delay, env: b.env };
     } else {
       this.echo = { state: 'unmeasured', peak: 0, delay: 0, reason: res.reason };
     }
-    // A sustained guide tone cannot be told apart from the player once it reaches
-    // the microphone, so fall back to short pings for the rest of this run.
-    if (b.valid && b.peak > 0 && this.opts.guide === 'hold') {
-      for (const ev of this.run.events) if (ev.kind === 'hold') ev.kind = 'ping';
+    const heard = b.valid && b.peak > 0;
+    // Guide notes stay short unless it is known that the microphone cannot hear them: with
+    // headphones they ring on as a music box does.
+    run.shape = b.valid && !heard ? PING_SHAPE : PIP_SHAPE;
+    // A sustained guide tone cannot be told apart from the player once it reaches the
+    // microphone, so it gives way to short notes for the rest of this run.
+    if (heard && this.opts.guide === 'hold') {
+      for (const ev of run.events) if (ev.kind === 'hold') ev.kind = 'ping';
       this.echo.switchedGuide = true;
     }
     this.onEvent('echo', this.echo);
   }
 
-  _updateTouch(beat, dt) {
+  _updateTouch(now, beat, dt) {
     const t = this.touch;
     this.voiced = t.on;
     const cur = this.shipMidi ?? t.midi;
@@ -342,6 +409,8 @@ export class Game {
     // With no note due (the count-in, a rest) the reading is against the note coming up.
     this.cents = st !== ST_NONE ? this.scorer.lastCents : t.on ? (t.midi - this.song.notes[this.targetIdx].midi) * 100 : 0;
     this._pushTrail(beat, t.on ? this.shipMidi : null, st);
+    // For the flight report: was a finger down, at what pitch, and where was the ship.
+    this.log.add(now, beat, t.on ? 1 : 0, t.on ? t.midi : NaN, 0, 0, t.on ? 0 : 1, t.on ? t.midi : NaN, this.shipMidi);
   }
 
   _updateListen(beat, dt) {
