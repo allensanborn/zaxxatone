@@ -24,7 +24,9 @@ The end-to-end checks steer the game through a handle, `window.__zx`, which the 
 
 ## The builds
 
-`npm run build` writes the game twice. `dist/zaxxatone.html` is one self-contained file with the art inside it. `dist/site/` is what gets published: the same page as `index.html` with the sprite sheet beside it as `atlas.png`, plus a copy of the single file. Nothing under `dist/` is committed.
+`npm run build` writes the game twice. `dist/zaxxatone.html` is one self-contained file with the art inside it. `dist/site/` is what gets published: the same page as `index.html` with the sprite sheet beside it as `atlas.png`, plus a copy of the single file, and what makes that page an app: `manifest.webmanifest`, `icons/` and `sw.js` (the worker, from `src/sw.js`, with the list of files it keeps and a cache name taken from a hash of them written in). The page's policy allows the manifest and the worker from its own address and nothing more. Nothing under `dist/` is committed.
+
+The icons are in `assets/icons/`, committed, made from Kenney's render of the ship by `tools/build-icons.py` (it needs the same source pack as `tools/build-atlas.py`; see there). A normal build only copies them.
 
 `npm run build:embed` also writes `dist/embed/`: the site page without a content security policy of its own. That one is for a viewer that adds scripts of its own to the page it shows and applies its own policy, as the Claude artifact viewer does; the page's policy would refuse the viewer's scripts. It is not what gets published.
 

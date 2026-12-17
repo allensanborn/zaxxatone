@@ -1398,7 +1398,7 @@ async function flowMicPause() {
 // a cross-origin frame with no microphone permission, with and without a sandbox
 // (which also takes away storage).
 function serveDir(dir) {
-  const types = { '.html': 'text/html; charset=utf-8', '.png': 'image/png' };
+  const types = { '.html': 'text/html; charset=utf-8', '.png': 'image/png', '.js': 'text/javascript; charset=utf-8', '.webmanifest': 'application/manifest+json' };
   const server = http.createServer((req, res) => {
     const name = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\/+/, '') || 'index.html';
     const file = path.join(dir, path.normalize(name));
@@ -1933,6 +1933,233 @@ async function flowHostileMidi() {
   return out;
 }
 
+// The web page is also an app: a manifest and an icon to put it on a Home Screen or desktop
+// with, and a service worker that lets it open with no network. Only the page served from the
+// web has them; the one-file game does not.
+async function flowInstallable() {
+  const out = [];
+  const site = await serveDir(path.join(root, 'dist/site'));
+  const base = `http://127.0.0.1:${site.address().port}`;
+  const pngSize = (buf) => (buf.toString('latin1', 1, 4) === 'PNG' ? `${buf.readUInt32BE(16)}x${buf.readUInt32BE(20)}` : 'not a png');
+  const get = async (rel) => {
+    const res = await fetch(`${base}/${rel}`);
+    return { ok: res.ok, buf: Buffer.from(await res.arrayBuffer()) };
+  };
+  const browser = await launch({ args: BASE_ARGS });
+  try {
+    // ---- the manifest and its icons
+    const man = await get('manifest.webmanifest');
+    let m = {};
+    try {
+      m = JSON.parse(man.buf.toString('utf8'));
+    } catch {
+      /* checked below */
+    }
+    out.push(['the manifest names the game, opens it as an app from its own address, in the colours of the page', man.ok && m.name === 'Zaxxatone' && m.display === 'standalone' && m.start_url === './' && m.scope === './' && m.theme_color === '#060a1c' && m.background_color === '#060a1c', JSON.stringify(m).slice(0, 160)]);
+    const sizes = [];
+    let allThere = true;
+    for (const icon of m.icons || []) {
+      const f = await get(icon.src);
+      allThere = allThere && f.ok;
+      sizes.push(`${icon.purpose}:${pngSize(f.buf)}=${icon.sizes}`);
+      if (pngSize(f.buf) !== icon.sizes) allThere = false;
+    }
+    const purposes = (m.icons || []).map((i) => `${i.purpose}${i.sizes}`).sort().join(' ');
+    out.push(['its icons are all there, the sizes they say, with the 192 and 512 an installable page needs, and a maskable one', allThere && purposes === 'any192x192 any512x512 maskable512x512', sizes.join(' ')]);
+    const apple = await get('icons/apple-touch-icon.png');
+    out.push(['the Home Screen icon of an iPhone is 180 by 180 and has no transparency', apple.ok && pngSize(apple.buf) === '180x180' && apple.buf[25] === 2, `${pngSize(apple.buf)} colour type ${apple.buf[25]}`]);
+
+    // ---- the page: links, worker, offline
+    const context = await browser.newContext({ viewport: { width: 700, height: 500 }, deviceScaleFactor: 1 });
+    const page = await context.newPage();
+    const problems = [];
+    page.on('console', (x) => {
+      if (x.type() === 'error' || x.type() === 'warning') problems.push(`${x.type()}: ${x.text()}`);
+    });
+    page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+    await page.goto(`${base}/index.html`);
+    await page.waitForFunction(() => window.__zx && window.__zx.songs.length > 0, null, { timeout: 15000 });
+    const head = await page.evaluate(() => ({
+      manifest: (document.querySelector('link[rel="manifest"]') || {}).href || '',
+      touch: (document.querySelector('link[rel="apple-touch-icon"]') || {}).href || '',
+      capable: (document.querySelector('meta[name="apple-mobile-web-app-capable"]') || {}).content || '',
+      policy: (document.querySelector('meta[http-equiv="Content-Security-Policy"]') || {}).content || '',
+    }));
+    out.push(['the page links its manifest and the icon, and asks Safari to open it as an app', head.manifest === `${base}/manifest.webmanifest` && head.touch === `${base}/icons/apple-touch-icon.png` && head.capable === 'yes', JSON.stringify(head).slice(0, 200)]);
+    // the one-file game's policy, with the two changes the site needs and no others
+    const masked = (s) => s.replace(/'sha256-[^']*'/g, 'hash');
+    const oneFile = (fs.readFileSync(path.join(root, 'dist/zaxxatone.html'), 'utf8').match(/http-equiv="Content-Security-Policy" content="([^"]*)"/) || [])[1] || '';
+    const expected = masked(oneFile).replace("img-src data:;", "img-src 'self' data:; manifest-src 'self'; worker-src 'self';");
+    out.push(['its policy is the one-file game\'s, with pictures from its own address and the manifest and the worker from there, and nothing else', oneFile !== '' && masked(head.policy) === expected && expected !== masked(oneFile), masked(head.policy)]);
+    await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+    await page.reload();
+    await page.waitForFunction(() => window.__zx && window.__zx.songs.length > 0 && navigator.serviceWorker.controller, null, { timeout: 15000 });
+    // addresses that are not among the game's own files are not kept: the one-file copy, and
+    // the page with a query on it
+    const other = await context.newPage();
+    for (const rel of ['zaxxatone.html', 'index.html?from=test']) {
+      await other.goto(`${base}/${rel}`);
+      await other.waitForFunction(() => window.__zx && window.__zx.songs.length > 0, null, { timeout: 15000 });
+    }
+    await other.close();
+    await sleep(300);
+    const kept = await page.evaluate(async () => {
+      const names = await caches.keys();
+      const files = [];
+      for (const n of names) for (const r of await (await caches.open(n)).keys()) files.push(new URL(r.url).pathname);
+      return { names, files: files.sort() };
+    });
+    const want = ['/', '/atlas.png', '/icons/apple-touch-icon.png', '/icons/icon-192.png', '/icons/icon-32.png', '/icons/icon-512.png', '/icons/maskable-512.png', '/index.html', '/manifest.webmanifest'];
+    out.push(['one cache of the game\'s own files, and only those, is kept', kept.names.length === 1 && /^zaxxatone-[0-9a-f]{12}$/.test(kept.names[0]) && kept.files.filter((f) => !want.includes(f)).length === 0 && want.every((f) => kept.files.includes(f)), kept.names.join(' ') + ' ' + kept.files.join(' ')]);
+    const diag = await page.evaluate(() => window.__zx.diagnostics());
+    out.push(['the diagnostics say that the copy for offline use is ready, and that this is a browser tab', /app: in a browser tab; copy for offline use: ready/.test(diag), (diag.match(/app: .*/) || [''])[0]]);
+
+    await context.setOffline(true);
+    await page.reload();
+    await page.waitForFunction(() => window.__zx && window.__zx.songs.length > 0, null, { timeout: 15000 });
+    await sleep(600);
+    const off = await page.evaluate(() => ({
+      cards: document.querySelectorAll('button.song').length,
+      toast: document.querySelector('#toast').hidden ? '' : document.querySelector('#toast').innerText,
+      art: !!window.__zx.renderer && !!document.querySelector('#stage'),
+    }));
+    out.push(['with no network the page opens from the kept copy: the songs, and the scenery art without complaint', off.cards === songs.length && off.toast === '', JSON.stringify(off)]);
+    // and a tune can be flown from it
+    await page.evaluate(() => {
+      window.__zx.settings.mode = 'touch';
+      window.__zx.startSong(window.__zx.songs[0]);
+    });
+    await sleep(1500);
+    const flying = await page.evaluate(() => ({ playing: !!window.__zx.game.run, hud: !document.querySelector('#hud').hidden }));
+    out.push(['and a tune starts and runs offline', flying.playing && flying.hud, JSON.stringify(flying)]);
+    // an address under the game's that was never kept is sent to the front page, with its art
+    await page.goto(`${base}/some/where/else`);
+    await page.waitForFunction(() => window.__zx && window.__zx.songs.length > 0, null, { timeout: 15000 });
+    await sleep(600);
+    const lost = await page.evaluate(() => ({ at: location.pathname, toast: document.querySelector('#toast').hidden ? '' : document.querySelector('#toast').innerText }));
+    out.push(['offline, an address that was never kept opens the front page, art and all', lost.at === '/' && lost.toast === '', JSON.stringify(lost)]);
+    await context.setOffline(false);
+    out.push(['none of it raised an error or a warning', problems.length === 0, problems.slice(0, 3).join(' | ')]);
+    await context.close();
+
+    // ---- the pages that are not the web page have none of it
+    const plain = await browser.newContext({ viewport: { width: 700, height: 500 }, deviceScaleFactor: 1 });
+    const p2 = await plain.newPage();
+    const quiet = [];
+    p2.on('console', (x) => {
+      if (x.type() === 'error' || x.type() === 'warning') quiet.push(x.text());
+    });
+    await p2.goto(pageUrl);
+    await p2.waitForFunction(() => window.__zx && window.__zx.songs.length > 0, null, { timeout: 15000 });
+    await sleep(300);
+    const one = await p2.evaluate(async () => ({
+      manifest: !!document.querySelector('link[rel="manifest"]'),
+      // a page opened from disk may not even ask: that is as good as none
+      workers: await (async () => {
+        try {
+          return (await navigator.serviceWorker.getRegistrations()).length;
+        } catch {
+          return 0;
+        }
+      })(),
+      row: document.querySelector('#installRow').hidden,
+      app: window.__zx.diagnostics().match(/app: .*/)[0],
+    }));
+    out.push(['the one-file game has no manifest, starts no worker and offers no install', !one.manifest && one.workers === 0 && one.row && quiet.length === 0, JSON.stringify(one)]);
+    await plain.close();
+
+    // ---- offering the install
+    const offer = await browser.newContext({ viewport: { width: 700, height: 500 }, deviceScaleFactor: 1 });
+    const p3 = await offer.newPage();
+    await p3.goto(`${base}/index.html`);
+    await p3.waitForFunction(() => window.__zx && window.__zx.songs.length > 0, null, { timeout: 15000 });
+    const before = await p3.evaluate(() => ({ row: document.querySelector('#installRow').hidden }));
+    const shown = await p3.evaluate(() => {
+      const ev = new Event('beforeinstallprompt', { cancelable: true });
+      window.__asked = 0;
+      ev.prompt = () => {
+        window.__asked++;
+        return Promise.resolve();
+      };
+      ev.userChoice = Promise.resolve({ outcome: 'accepted' });
+      window.dispatchEvent(ev);
+      return { prevented: ev.defaultPrevented, row: !document.querySelector('#installRow').hidden, button: !document.querySelector('#btnInstall').hidden };
+    });
+    await p3.click('#btnInstall');
+    await sleep(200);
+    const after = await p3.evaluate(() => ({ asked: window.__asked, button: !document.querySelector('#btnInstall').hidden }));
+    out.push(['a browser that offers the install gets a button, and a press asks it once', before.row && shown.prevented && shown.row && shown.button && after.asked === 1 && !after.button, JSON.stringify({ before, shown, after })]);
+    await offer.close();
+
+    const iosAgent = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
+    const ios = await browser.newContext({ viewport: { width: 390, height: 780 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, userAgent: iosAgent });
+    const p4 = await ios.newPage();
+    await p4.goto(`${base}/index.html`);
+    await p4.waitForFunction(() => window.__zx && window.__zx.songs.length > 0, null, { timeout: 15000 });
+    const tip = await p4.evaluate(() => ({ row: !document.querySelector('#installRow').hidden, button: !document.querySelector('#btnInstall').hidden, text: document.querySelector('#installHelp').textContent }));
+    out.push(['Safari on an iPhone, which has no prompt, is told where to find Add to Home Screen', tip.row && !tip.button && /Share/.test(tip.text) && /Add to Home Screen/.test(tip.text), JSON.stringify(tip)]);
+    await ios.close();
+    const home = await browser.newContext({ viewport: { width: 390, height: 780 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, userAgent: iosAgent });
+    await home.addInitScript(() => Object.defineProperty(navigator, 'standalone', { value: true }));
+    const p5 = await home.newPage();
+    await p5.goto(`${base}/index.html`);
+    await p5.waitForFunction(() => window.__zx && window.__zx.songs.length > 0, null, { timeout: 15000 });
+    const inApp = await p5.evaluate(() => ({ row: document.querySelector('#installRow').hidden, app: window.__zx.diagnostics().match(/app: .*/)[0] }));
+    out.push(['opened from the Home Screen it offers nothing to install and says it is an app', inApp.row && /opened as an app/.test(inApp.app), JSON.stringify(inApp)]);
+    await home.close();
+
+    // ---- a new release: the page that is open gets the new copy, and the old one goes
+    const copy = path.join(work, 'site-copy');
+    fs.rmSync(copy, { recursive: true, force: true });
+    fs.cpSync(path.join(root, 'dist/site'), copy, { recursive: true });
+    const second = await serveDir(copy);
+    try {
+      const url2 = `http://127.0.0.1:${second.address().port}/index.html`;
+      const rel = await browser.newContext({ viewport: { width: 700, height: 500 }, deviceScaleFactor: 1 });
+      const p6 = await rel.newPage();
+      await p6.goto(url2);
+      await p6.waitForFunction(() => window.__zx && window.__zx.songs.length > 0, null, { timeout: 15000 });
+      await p6.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+      await p6.reload();
+      await p6.waitForFunction(() => window.__zx && window.__zx.songs.length > 0 && navigator.serviceWorker.controller, null, { timeout: 15000 });
+      // the host answers with an error (an outage, a half-done release): the kept copy is given
+      const atlasFile = path.join(copy, 'atlas.png');
+      const atlasBytes = fs.readFileSync(atlasFile);
+      fs.rmSync(atlasFile);
+      await p6.reload();
+      await p6.waitForFunction(() => window.__zx && window.__zx.songs.length > 0, null, { timeout: 15000 });
+      await sleep(600);
+      const hostDown = await p6.evaluate(() => (document.querySelector('#toast').hidden ? '' : document.querySelector('#toast').innerText));
+      fs.writeFileSync(atlasFile, atlasBytes);
+      out.push(['when the host answers a kept file with an error, the kept copy is given', hostDown === '', hostDown]);
+      const first = await p6.evaluate(async () => (await caches.keys()).sort());
+      // another site's cache is none of the game's business; keep one to see that it is left alone
+      await p6.evaluate(async () => {
+        await caches.open('somebody-elses');
+      });
+      const swFile = path.join(copy, 'sw.js');
+      fs.writeFileSync(swFile, fs.readFileSync(swFile, 'utf8').replace(/zaxxatone-[0-9a-f]{12}/, 'zaxxatone-aaaaaaaaaaaa'));
+      await p6.evaluate(async () => {
+        const reg = await navigator.serviceWorker.getRegistration();
+        await reg.update();
+      });
+      let names = [];
+      for (let i = 0; i < 40 && !(names.length === 2 && names.includes('zaxxatone-aaaaaaaaaaaa')); i++) {
+        await sleep(150);
+        names = (await p6.evaluate(async () => caches.keys())).sort();
+      }
+      out.push(['a new release takes the place of the old copy, and leaves other sites\' caches alone', first.length === 1 && names.join(' ') === 'somebody-elses zaxxatone-aaaaaaaaaaaa', `${first.join(' ')} -> ${names.join(' ')}`]);
+      await rel.close();
+    } finally {
+      second.close();
+    }
+  } finally {
+    await browser.close();
+    site.close();
+  }
+  return out;
+}
+
 // The page carries its own content security policy: only the script and the styles it was
 // built with may run, and it may fetch nothing. Try to break each rule from inside.
 async function flowLockedDown() {
@@ -2221,6 +2448,7 @@ const FLOWS = [
   ['stored-data', flowStoredData],
   ['hostile-midi', flowHostileMidi],
   ['locked-down', flowLockedDown],
+  ['installable', flowInstallable],
   ['own-songs', flowOwnSongs],
   ['embedded', flowEmbedded],
   ['menu', flowMenu],

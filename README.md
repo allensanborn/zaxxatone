@@ -2,7 +2,7 @@
 
 An isometric flying game that trains you to play in tune on an Otamatone, or any other instrument, or your voice. The pitch you play is the altitude of the ship.
 
-**[Play it in your browser](https://allensanborn.github.io/zaxxatone/)**, with nothing to install.
+**[Play it in your browser](https://allensanborn.github.io/zaxxatone/)**, with nothing to install. Or put it on your Home Screen, Dock or desktop with its own icon, and play it with no network: see [Playing](docs/playing.md#as-an-app).
 
 ![A flight on a laptop: the ship in its hoop, note bars ahead, the trail behind and the pitch strip at the left](docs/img/flight-laptop.jpg)
 
