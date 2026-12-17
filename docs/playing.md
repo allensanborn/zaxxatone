@@ -11,7 +11,7 @@ The whole game is one HTML file, `zaxxatone.html`. It needs no server and no net
 
 ## As an app
 
-The published site is also an app: it can have an icon of its own (the ship) on a Home Screen, a Dock or a desktop, opens without the browser's bars around it, and plays with no network once it has been opened once with one.
+The published site is also an app: it can have an icon of its own (the ship, with its green trail and red, green and gold sparks) on a Home Screen, a Dock or a desktop, opens without the browser's bars around it, and plays with no network once it has been opened once with one.
 
 - **iPhone or iPad (Safari):** tap Share, then Add to Home Screen. Safari has no install button to offer, so the menu says this at the bottom.
 - **Android (Chrome):** the menu has an Install the app button; or use Chrome's menu, Install app (or Add to Home screen).
