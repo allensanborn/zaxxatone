@@ -81,6 +81,22 @@ export class PitchTracker {
     this.rangeHi = hi;
   }
 
+  // How loud a sound has to be just now to count as playing: less to keep sounding than to
+  // start.
+  get needNow() {
+    return this.voiced && !this.held ? this.gate * this.gateClose : this.gate;
+  }
+
+  // What update() would make of a reading, without taking it: '' if it would be taken for
+  // playing, or why not (see `why`). The arguments are update()'s.
+  judge(det, bleed = 0, doubt = false) {
+    const level = det ? det.rms : 0;
+    if (level < this.needNow) return 'quiet';
+    if (!(det && det.freq > 0)) return 'unclear';
+    if (level < bleed * this.bleedMargin) return 'echo';
+    return doubt ? 'guide' : '';
+  }
+
   // t: seconds on the audio clock. dt: seconds since the previous call.
   // det: { freq, midi, rms } from the detector (freq 0 = no pitch); rms is the level over the
   //      whole analysis window, which is what the pitch was read from.
@@ -90,10 +106,8 @@ export class PitchTracker {
   // mixed: a guide note may be sounding along with the player just now.
   update(t, dt, det, target, bleed = 0, doubt = false, mixed = false) {
     let raw = det && det.freq > 0 ? det.midi : null;
-    const level = det ? det.rms : 0;
-    const need = this.voiced && !this.held ? this.gate * this.gateClose : this.gate;
-    this.need = need;
-    this.why = level < need ? 'quiet' : raw === null ? 'unclear' : level < bleed * this.bleedMargin ? 'echo' : doubt ? 'guide' : '';
+    this.need = this.needNow;
+    this.why = this.judge(det, bleed, doubt);
     if (this.why) raw = null;
 
     if (raw === null) {
@@ -248,6 +262,10 @@ export class BleedModel {
   }
 
   // Level of one note's echo, `since` seconds after the note was scheduled.
+  after(since) {
+    return this.valid && this.peak > 0 ? this._one(since) : 0;
+  }
+
   _one(since) {
     const env = this.env;
     if (!env) {
@@ -476,6 +494,48 @@ export class EchoTail {
     }
     return need;
   }
+}
+
+// The guide notes whose sound may still be in the analysis window that ends at t: the ones to
+// take out of it before reading the player's pitch (see notch.js).
+//   notes: as EchoTail keeps them ({ t, midi, top }, in the order they sound)
+//   bleed: the echo as measured (a BleedModel); win: the length of the window (s)
+//   cut: the level under which what is left of a note no longer matters
+//   out: { midi: [...], since: [...] } with room for as many notes as can be taken out at once
+// Fills out.midi (newest first) and out.since (how long ago each was heard), and returns out
+// with n: how many; settled: the beginning of every one of them has passed out of the window
+// (a beginning is the one thing that cannot be taken out); crowded: there are more of them
+// than out.midi holds.
+const SOUND_LEAD = 0.03; // a note may be heard this much sooner than it was measured to be
+export const SOUND_GUARD = 0.006; // and its beginning takes this long
+const SOUND_SURE = 0.1; // for this long after a note has filled a window, it is taken to sound
+export function sounding(notes, bleed, t, win, cut, out) {
+  out.n = 0;
+  out.settled = true;
+  out.crowded = false;
+  for (let i = notes.length - 1; i >= 0; i--) {
+    const n = notes[i];
+    const since = t - n.t - bleed.delay; // since it was heard
+    if (since > 1.5) break;
+    if (since < -SOUND_LEAD) continue; // not heard yet
+    if (since > win + SOUND_SURE) {
+      // How loud it still was when the window began, going by the echo as measured and by
+      // how loud this very note came back.
+      const scale = bleed.peak > 0 && n.top > bleed.peak ? n.top / bleed.peak : 1;
+      if (scale * bleed.after(t - win - n.t) < cut) continue;
+    }
+    if (since < win + SOUND_GUARD) out.settled = false;
+    let known = false;
+    for (let k = 0; k < out.n; k++) if (out.midi[k] === n.midi) known = true;
+    if (known) continue;
+    if (out.n < out.midi.length) {
+      out.midi[out.n] = n.midi;
+      out.since[out.n++] = since;
+    } else {
+      out.crowded = true;
+    }
+  }
+  return out;
 }
 
 // Until the echo has been measured (the count-in is what measures it), the game cannot tell

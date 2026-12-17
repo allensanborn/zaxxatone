@@ -104,6 +104,11 @@ async function waitDone(page, song, speed = 1) {
       sheet: !document.querySelector('#results').hidden,
       lag: g.judgeLag(),
       fps: window.__fps ? window.__fps() : 0,
+      // how often the guide notes were taken out of the sound, how the sound came in, and
+      // the flight report as the player would copy it
+      cleaned: { ...g.cleaned },
+      sound: { ...g.sound },
+      report: window.__zx.flightReportText(),
     };
   });
 }
@@ -217,6 +222,8 @@ async function fly(f) {
 const JBC = 'jingle-bells-chorus';
 const pct = (x) => `${Math.round(x * 100)}%`;
 const within = (x, lo, hi) => x >= lo && x <= hi;
+// how many analyses were looked at with the guide notes taken out of them, and how many of those were taken for playing
+const cleanedNote = (r) => `looked at ${r.cleaned.tried}, took ${r.cleaned.used} as a whole and ${r.cleaned.upper} above the tones`;
 
 // A MIDI file as found in the wild: the tune in one part among bass, chords and drums,
 // played a little short of full length, and an octave higher than written.
@@ -364,6 +371,7 @@ const FLIGHTS = [
       ['echo detected', r.echo.state === 'echo'],
       ['echo delay measured near 60 ms', within(r.echo.delay, 0.03, 0.11)],
       ['the engines do not light for the game\'s own sound', r.fx.glow <= 0.02 && r.fx.sparks <= 1.5],
+      ['nothing is taken for playing with the guide notes taken out', r.cleaned.used + r.cleaned.upper === 0, cleanedNote(r)],
     ],
   },
   {
@@ -376,6 +384,7 @@ const FLIGHTS = [
       ['the game does not score its own sound', r.accuracy <= 0.03],
       ['echo delay measured near 120 ms', within(r.echo.delay, 0.09, 0.17)],
       ['the engines do not light for the game\'s own sound', r.fx.glow <= 0.02 && r.fx.sparks <= 1.5],
+      ['nothing is taken for playing with the guide notes taken out', r.cleaned.used + r.cleaned.upper === 0, cleanedNote(r)],
     ],
   },
   {
@@ -384,7 +393,10 @@ const FLIGHTS = [
     perf: null,
     echoGain: 0.5,
     settings: { metronome: true },
-    check: (r) => [['clicks and pings together are not scored', r.accuracy <= 0.03]],
+    check: (r) => [
+      ['clicks and pings together are not scored', r.accuracy <= 0.03],
+      ['nothing is taken for playing with the guide notes taken out', r.cleaned.used + r.cleaned.upper === 0, cleanedNote(r)],
+    ],
   },
   {
     name: 'echo-only-sustained-guide',
@@ -414,6 +426,35 @@ const FLIGHTS = [
     perf: { cents: -60 },
     echoGain: 0.5,
     check: (r) => [['the in-tune echo does not rescue a flat player', r.accuracy <= 0.2]],
+  },
+  {
+    // Speakers several times louder in the microphone than the instrument, as a tablet's
+    // are in its own microphones, and a tune with runs of short notes: the player is found
+    // under the guide notes, which are taken out of the sound (src/notch.js).
+    name: 'loud-echo-and-player',
+    song: 'joy-to-the-world',
+    perf: {},
+    echoGain: 3,
+    check: (r) => [
+      ['echo detected', r.echo.state === 'echo'],
+      ['the player scores 85 % or more (fast notes)', r.accuracy >= 0.85],
+      ['analyses are taken with the guide notes taken out of the sound', r.cleaned.used + r.cleaned.upper >= 100, cleanedNote(r)],
+      ['the flight report says so', /guide notes taken out of the sound: looked at \d+ analyses that way; took \d+ as a whole/.test(r.report)],
+      ['the flight report says how the sound came in', /sound: \d+ of \d+ analyses saw the same sound as the one before/.test(r.report)],
+      ['all of the sound was seen', r.sound.reads > 100 && r.sound.sum >= 0.97 * r.sound.time],
+    ],
+  },
+  {
+    name: 'loud-echo-only',
+    song: 'joy-to-the-world',
+    perf: null,
+    echoGain: 3,
+    check: (r) => [
+      ['the game does not score its own sound', r.accuracy <= 0.03],
+      ['the guide notes were looked at with themselves taken out', r.cleaned.tried >= 100, cleanedNote(r)],
+      ['and nothing of what was left was taken for playing', r.cleaned.used + r.cleaned.upper === 0, cleanedNote(r)],
+      ['the engines do not light for the game\'s own sound', r.fx.glow <= 0.02 && r.fx.sparks <= 1.5],
+    ],
   },
   {
     name: 'sustained-guide-headphones',
@@ -2204,7 +2245,7 @@ for (const f of FLIGHTS) {
     name: f.name,
     run: async () => {
       const r = await fly(f);
-      const checks = f.check(r).map(([d, ok]) => [d, ok, '']);
+      const checks = f.check(r).map(([d, ok, note]) => [d, ok, note || '']);
       checks.push(['no console errors', r.problems.length === 0, r.problems.join(' | ')]);
       const info = `${pct(r.accuracy)} · ${r.hit}/${r.judged} notes · median ${r.medianCents.toFixed(0)}¢ · echo ${r.echo.state}${r.echo.peak ? ` ${(r.echo.delay * 1000).toFixed(0)} ms` : ''} · lag ${(r.lag * 1000).toFixed(0)} ms · ${r.fps} fps · engines ${r.fx.glow.toFixed(2)}, ${Math.round(r.fx.sparks)} sparks`;
       return { checks, info, raw: r };

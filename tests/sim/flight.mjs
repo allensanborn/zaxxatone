@@ -180,7 +180,8 @@ function tickWave(sr, accent, vel) {
 // opts: echoGain (how much of the speaker's sound reaches the microphone; 0 = headphones),
 //       echoDelay (s, output latency + flight + input latency), speakerHp (Hz: what a small
 //       speaker cannot play), reverb ({ level, t60 }: reflections, relative to the direct
-//       sound), limit (the speaker's limiter: sound above this is squashed), noise (rms),
+//       sound), limit (the speaker's limiter: sound above this is squashed), clip (the
+//       microphone's ceiling: what arrives louder is cut off flat), noise (rms),
 //       thump ({ at, len, level }: a burst of noise, as when the device is tapped or put down;
 //       `at` is in seconds from the start of the flight)
 class Room {
@@ -195,6 +196,7 @@ class Room {
     this.playerAt = 0;
     this.noise = opts.noise ?? 0.0015;
     this.limit = opts.limit ?? 0;
+    this.clip = opts.clip ?? 0;
     const th = opts.thump;
     this.thump = th ? { from: Math.round((0.25 + th.at) * sampleRate), to: Math.round((0.25 + th.at + th.len) * sampleRate), level: th.level } : null;
     const rand = mulberry32(opts.seed ?? 11);
@@ -271,7 +273,7 @@ class Room {
       }
       spk[i] = s;
     }
-    const { player, playerAt, taps, noise, rand, thump } = this;
+    const { player, playerAt, taps, noise, rand, thump, clip } = this;
     for (let i = from; i < end; i++) {
       let s = noise > 0 ? noise * gauss(rand) : 0;
       if (thump && i >= thump.from && i < thump.to) s += thump.level * gauss(rand);
@@ -283,7 +285,7 @@ class Room {
         const k = i - taps[j][0];
         if (k >= 0) s += taps[j][1] * spk[k];
       }
-      mic[i] = s;
+      mic[i] = clip > 0 ? Math.max(-clip, Math.min(clip, s)) : s;
     }
     this.done = end;
   }
@@ -304,7 +306,9 @@ class Room {
 // f: { song, perf (options for renderPerformance; null = a silent player), settings (as the
 //      game's own: guide, guideVol, speed, tolCents, metronome, offsetMs), room (see Room),
 //      fps (60), sampleRate (48000), playerDelay (0.06: how far behind the clock the player's
-//      sound arrives), before(game): called once before the flight starts }
+//      sound arrives), block (0: the length in seconds of the blocks the device takes sound
+//      in; the analyser only has the sound up to the last of them), before(game): called once
+//      before the flight starts }
 // Returns { results, echo, frames, notes, game, events }.
 //   frames: one entry per analysis, { t, voiced, ship, midi, heard, rms, target }
 //   notes: for each note the player played, { i, midi, start, end, lag, share }: how long the
@@ -348,11 +352,13 @@ export function fly(f) {
 
   const frames = [];
   const dt = 1 / (f.fps ?? 60);
+  const block = f.block ?? 0;
   const limit = seconds - 0.5;
   while (game.state !== 'done' && ctx.currentTime < limit) {
     ctx.currentTime += dt;
     audio._pump();
-    room.renderTo(ctx.currentTime);
+    // A device hands sound over in blocks: the analyser holds what there was at the last one.
+    room.renderTo(block > 0 ? Math.floor(ctx.currentTime / block) * block : ctx.currentTime);
     game.update();
     const r = mic.last;
     if (r.fresh) {

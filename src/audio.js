@@ -248,6 +248,7 @@ export class AudioEngine {
 
   // opts: speed (0.5..1), guide ('ping' | 'hold' | 'off'), guideVol (0..1),
   //       metronome (bool), startPing (bool: sound the first note on each count-in beat),
+  //       clicks (bool, true unless given: click on each count-in beat),
   //       pips (bool: the pings are the short ones, for when the microphone is listening),
   //       onPing(time, isCountIn, midi): called for every pitched guide sound as it is scheduled.
   startRun(song, opts) {
@@ -268,7 +269,7 @@ export class AudioEngine {
     const first = song.notes[0];
     for (let i = 0; i < countIn; i++) {
       const t = t0 + i * spb;
-      events.push({ t, kind: 'tick', accent: isDownbeat(song, i - countIn) });
+      if (opts.clicks !== false) events.push({ t, kind: 'tick', accent: isDownbeat(song, i - countIn) });
       if (opts.startPing) events.push({ t, kind: 'ping', midi: first.midi, countIn: true });
     }
     if (opts.guide !== 'off') {

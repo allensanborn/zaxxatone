@@ -48,6 +48,8 @@ const facts = (flight, more = {}) => ({
   pips: flight.game.shortGuide,
   results: flight.game.results,
   clock: { snaps: 0 },
+  cleaned: flight.game.cleaned,
+  sound: flight.game.sound,
   ...more,
 });
 
@@ -85,9 +87,38 @@ test('the report of a flight that went well', () => {
     const cells = row.trim().split(/\s+/);
     assert.equal(cells[5].replace(/[+-]\d$/, ''), cells[1], `heard the note that was asked for, to within a few cents: ${row}`);
     assert.ok(parseInt(cells[7], 10) >= 50, `taken for most of the note: ${row}`);
-    assert.match(cells.slice(11).join(' '), /^\d+ ms$/, `the ship got there: ${row}`);
+    assert.ok(parseInt(cells[8], 10) <= parseInt(cells[7], 10), `"clean" is a part of "taken": ${row}`);
+    assert.match(cells.slice(12).join(' '), /^\d+ ms$/, `the ship got there: ${row}`);
   }
   assert.ok(!/NaN|undefined|Infinity/.test(text), text);
+});
+
+test('the report says how often the guide notes had to be taken out of the sound, and what that leaves', () => {
+  // the speaker right beside the microphone, several times as loud in it as the instrument
+  const flight = fly({ song, perf: { amp: 0.05 }, room: { echoGain: 3, speakerHp: 600, reverb: { level: 0.2, t60: 0.5 } } });
+  const c = flight.game.cleaned;
+  assert.ok(c.used + c.upper > 10, `${c.used} + ${c.upper} readings taken that way`);
+  const text = flightReport(flight.game.log, facts(flight));
+  const lines = text.split('\n');
+  const line = lines.find((l) => l.startsWith('guide notes taken out of the sound: '));
+  assert.match(line, /^guide notes taken out of the sound: looked at \d+ analyses that way; took \d+ as a whole and \d+ by the part above the guide notes' tones\. Taking a guide note out leaves \d+% of it at first, \d+% later, \d+% above its tones$/);
+  assert.ok(line.includes(`looked at ${c.tried} analyses that way; took ${c.used} as a whole and ${c.upper} by the part`), line);
+  const during = lines.find((l) => l.startsWith('song: taken '));
+  const m = /^song: taken (\d+)% \((\d+)% with the guide notes taken out first\), too quiet /.exec(during);
+  assert.ok(m, during);
+  assert.ok(Number(m[2]) >= 5 && Number(m[2]) < Number(m[1]), during);
+  assert.ok(lines.includes('  # note beats level  echo   heard     ship      taken clean quiet nopitch echo first'));
+  const rows = lines.filter((l) => /^ +\d+ [A-G]#?\d /.test(l));
+  assert.equal(rows.length, 6);
+  const clean = rows.map((row) => parseInt(row.trim().split(/\s+/)[8], 10));
+  assert.ok(clean.filter((v) => v > 0).length >= 4, `the start of most notes was read with the guide note taken out: ${clean}`);
+  for (const row of rows) assert.match(row.trim().split(/\s+/).slice(12).join(' '), /^\d+ ms$/, `the ship got there: ${row}`);
+  // with headphones there is nothing to take out, and the report says nothing of it
+  const quiet = fly({ song, perf: { amp: 0.05 } });
+  const plain = flightReport(quiet.game.log, facts(quiet));
+  assert.ok(!plain.includes('guide notes taken out'), plain);
+  assert.match(plain, /^song: taken \d+%, too quiet /m);
+  assert.ok(!/NaN|undefined|Infinity/.test(text + plain));
 });
 
 test('the report of a flight in which the player was too quiet says so', () => {
@@ -169,4 +200,21 @@ test('the report of a Touch flight in which the ship did not follow the finger s
 
 test('the reasons a reading is held back are the ones the tracker gives', () => {
   assert.deepEqual(WHY, ['', 'quiet', 'unclear', 'echo', 'guide']);
+});
+
+test('the report says how the sound came in', () => {
+  const flows = fly({ song, perf: { amp: 0.05 } });
+  const text = flightReport(flows.game.log, facts(flows));
+  const line = text.split('\n').find((l) => l.startsWith('sound: '));
+  assert.match(line, /^sound: 0 of \d+ analyses saw the same sound as the one before; the others 17 ms of new sound, 17 ms at most \(an analysis looks at 43 ms\); 100% of the sound was seen$/);
+  // a device that hands sound over in blocks twice as long as an analysis looks at
+  const blocks = fly({ song, perf: { amp: 0.05 }, block: 4096 / 48000 });
+  const other = flightReport(blocks.game.log, facts(blocks)).split('\n').find((l) => l.startsWith('sound: '));
+  const m = /^sound: (\d+) of (\d+) analyses saw the same sound as the one before; the others 43 ms of new sound, 43 ms at most \(an analysis looks at 43 ms\); (\d+)% of the sound was seen$/.exec(other);
+  assert.ok(m, other);
+  assert.ok(Number(m[1]) > 0.7 * Number(m[2]), other);
+  assert.ok(Math.abs(Number(m[3]) - 50) <= 1, other);
+  // no such line for a flight by touch, or from a game that kept no count
+  assert.ok(!flightReport(flows.game.log, facts(flows, { sound: undefined })).includes('sound: '));
+  assert.ok(!flightReport(flows.game.log, facts(flows, { mode: 'touch' })).includes('\nsound: '));
 });
