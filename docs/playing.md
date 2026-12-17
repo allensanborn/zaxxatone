@@ -13,12 +13,12 @@ The whole game is one HTML file, `zaxxatone.html`. It needs no server and no net
 
 The published site is also an app: it can have an icon of its own (the ship, with its green trail and red, green and gold sparks) on a Home Screen, a Dock or a desktop, opens without the browser's bars around it, and plays with no network once it has been opened once with one.
 
-- **iPhone or iPad (Safari):** tap Share, then Add to Home Screen. Safari has no install button to offer, so the menu says this at the bottom.
+- **iPhone or iPad:** in Safari (or another browser on iOS 16.4 and later) open the Share menu, then Add to Home Screen. There is no install button to offer there, so the menu says this at the bottom.
 - **Android (Chrome):** the menu has an Install the app button; or use Chrome's menu, Install app (or Add to Home screen).
 - **Windows, Linux, ChromeOS, Mac (Chrome or Edge):** the menu has an Install the app button; or use the install icon at the right of the address bar.
 - **Mac (Safari 17 and later):** File, Add to Dock.
 
-The app is the same page: the same options, scores and added tunes, and the same sound check. It keeps a copy of its own two files for offline use and asks the network for a new one first, so a new release opens as soon as there is a connection. The menu's Diagnostics say whether the copy for offline use is ready. The one-file `zaxxatone.html` is not an app; it needs no network anyway. What this keeps and what it does not is in [Privacy and security](privacy-and-security.md).
+The app is the same page, with the same sound check. Installed from Chrome or Edge it shares the browser's options, best scores and added tunes. On an iPhone or iPad, and from Safari's Add to Dock on a Mac, the app keeps its own, apart from the browser's: it starts with the default options and no added tunes, and what you add in the app stays in the app (add a MIDI file again to have it in both). It keeps a copy of the game's own files (the page, the sprite sheet, the manifest and the icons) for offline use and asks the network for a new one first, so a new release opens as soon as there is a connection. The menu's Diagnostics say whether the copy for offline use is ready. The one-file `zaxxatone.html` is not an app; it needs no network anyway. What this keeps and what it does not is in [Privacy and security](privacy-and-security.md).
 
 ## Where it runs
 

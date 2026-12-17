@@ -2,8 +2,8 @@
 // browser around it, and playable with no network once it has been opened once.
 //
 // That is the web's own mechanism and nothing more: a manifest (name, icon, colours), and a
-// service worker (sw.js) that keeps the game's own files, which are two, and gives them back
-// when the network will not. The worker sees only this site's own files and never anything
+// service worker (sw.js) that keeps the game's own files (the page, the sprite sheet, the
+// manifest and the icons) and gives them back when the network will not. The worker sees only this site's own files and never anything
 // the player plays, says or saves: those stay in the page as before. Only the page served
 // from the web carries the manifest, so the one-file download and a viewer that embeds the
 // game do none of this.
@@ -84,9 +84,10 @@ function setUp(ui, win) {
   win.addEventListener('appinstalled', () => {
     ui.row.hidden = true;
   });
-  // Safari on an iPhone or iPad has no prompt to show: only its own Share menu does this.
-  if (isIOS()) {
-    ui.help.textContent = 'To put the game on your Home Screen with its own icon: tap the Share button in Safari, then Add to Home Screen.';
+  // A browser on an iPhone or iPad has no prompt to show: only its Share menu does this. (Not
+  // inside another page's frame, where the Share menu would add that page.)
+  if (isIOS() && win.self === win.top) {
+    ui.help.textContent = 'To put the game on your Home Screen with its own icon: open your browser\'s Share menu, then choose Add to Home Screen.';
     ui.button.hidden = true;
     ui.row.hidden = false;
   }

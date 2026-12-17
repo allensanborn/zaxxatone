@@ -1986,10 +1986,23 @@ async function flowInstallable() {
       policy: (document.querySelector('meta[http-equiv="Content-Security-Policy"]') || {}).content || '',
     }));
     out.push(['the page links its manifest and the icon, and asks Safari to open it as an app', head.manifest === `${base}/manifest.webmanifest` && head.touch === `${base}/icons/apple-touch-icon.png` && head.capable === 'yes', JSON.stringify(head).slice(0, 200)]);
-    out.push(['its policy allows the manifest and the worker from its own address and nothing else new', /manifest-src 'self'/.test(head.policy) && /worker-src 'self'/.test(head.policy) && /default-src 'none'/.test(head.policy) && !/unsafe/.test(head.policy), head.policy.replace(/'sha256-[^']*'/g, 'hash')]);
+    // the one-file game's policy, with the two changes the site needs and no others
+    const masked = (s) => s.replace(/'sha256-[^']*'/g, 'hash');
+    const oneFile = (fs.readFileSync(path.join(root, 'dist/zaxxatone.html'), 'utf8').match(/http-equiv="Content-Security-Policy" content="([^"]*)"/) || [])[1] || '';
+    const expected = masked(oneFile).replace("img-src data:;", "img-src 'self' data:; manifest-src 'self'; worker-src 'self';");
+    out.push(['its policy is the one-file game\'s, with pictures from its own address and the manifest and the worker from there, and nothing else', oneFile !== '' && masked(head.policy) === expected && expected !== masked(oneFile), masked(head.policy)]);
     await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
     await page.reload();
     await page.waitForFunction(() => window.__zx && window.__zx.songs.length > 0 && navigator.serviceWorker.controller, null, { timeout: 15000 });
+    // addresses that are not among the game's own files are not kept: the one-file copy, and
+    // the page with a query on it
+    const other = await context.newPage();
+    for (const rel of ['zaxxatone.html', 'index.html?from=test']) {
+      await other.goto(`${base}/${rel}`);
+      await other.waitForFunction(() => window.__zx && window.__zx.songs.length > 0, null, { timeout: 15000 });
+    }
+    await other.close();
+    await sleep(300);
     const kept = await page.evaluate(async () => {
       const names = await caches.keys();
       const files = [];
@@ -2019,6 +2032,12 @@ async function flowInstallable() {
     await sleep(1500);
     const flying = await page.evaluate(() => ({ playing: !!window.__zx.game.run, hud: !document.querySelector('#hud').hidden }));
     out.push(['and a tune starts and runs offline', flying.playing && flying.hud, JSON.stringify(flying)]);
+    // an address under the game's that was never kept is sent to the front page, with its art
+    await page.goto(`${base}/some/where/else`);
+    await page.waitForFunction(() => window.__zx && window.__zx.songs.length > 0, null, { timeout: 15000 });
+    await sleep(600);
+    const lost = await page.evaluate(() => ({ at: location.pathname, toast: document.querySelector('#toast').hidden ? '' : document.querySelector('#toast').innerText }));
+    out.push(['offline, an address that was never kept opens the front page, art and all', lost.at === '/' && lost.toast === '', JSON.stringify(lost)]);
     await context.setOffline(false);
     out.push(['none of it raised an error or a warning', problems.length === 0, problems.slice(0, 3).join(' | ')]);
     await context.close();
@@ -2101,6 +2120,18 @@ async function flowInstallable() {
       await p6.goto(url2);
       await p6.waitForFunction(() => window.__zx && window.__zx.songs.length > 0, null, { timeout: 15000 });
       await p6.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+      await p6.reload();
+      await p6.waitForFunction(() => window.__zx && window.__zx.songs.length > 0 && navigator.serviceWorker.controller, null, { timeout: 15000 });
+      // the host answers with an error (an outage, a half-done release): the kept copy is given
+      const atlasFile = path.join(copy, 'atlas.png');
+      const atlasBytes = fs.readFileSync(atlasFile);
+      fs.rmSync(atlasFile);
+      await p6.reload();
+      await p6.waitForFunction(() => window.__zx && window.__zx.songs.length > 0, null, { timeout: 15000 });
+      await sleep(600);
+      const hostDown = await p6.evaluate(() => (document.querySelector('#toast').hidden ? '' : document.querySelector('#toast').innerText));
+      fs.writeFileSync(atlasFile, atlasBytes);
+      out.push(['when the host answers a kept file with an error, the kept copy is given', hostDown === '', hostDown]);
       const first = await p6.evaluate(async () => (await caches.keys()).sort());
       // another site's cache is none of the game's business; keep one to see that it is left alone
       await p6.evaluate(async () => {
