@@ -12,6 +12,7 @@ import { midiToName } from './pitch.js';
 import { gateFor } from './tracker.js';
 import { flightReport } from './report.js';
 import { Fingers, InputLog } from './fingers.js';
+import { setUpApp, appLines } from './app.js';
 import { STORE_KEY, OLD_STORE_KEYS, MAX_OWN, cleanStore, cleanTitle, tuneToStored, storedToSong } from './store.js';
 
 // The build writes the version in (and the commit it was built from); run from source there is none.
@@ -820,6 +821,7 @@ function diagnostics() {
   const room = game.room;
   if (room) lines.push(`room noise: ${room.ambient.toFixed(4)}; a note has to reach ${room.gate.toFixed(4)}`);
   lines.push(`embedded: ${embedded}, mic allowed by page policy: ${micLikely}`);
+  lines.push(...appLines());
   return lines.join('\n');
 }
 
@@ -1166,6 +1168,7 @@ $('#btnReportDone').addEventListener('click', closeReport);
 
 // ---- boot -------------------------------------------------------------------------
 
+setUpApp({ row: $('#installRow'), button: $('#btnInstall'), help: $('#installHelp') });
 renderMenu();
 requestAnimationFrame(frame);
 loadImage(window.ZX_ATLAS || 'atlas.png')

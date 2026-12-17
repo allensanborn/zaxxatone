@@ -13,7 +13,7 @@
     "build:embed": "node tools/build.mjs --embed",
     "test": "node --test tests/*.test.mjs tests/*.test.js",
     "e2e": "node tests/e2e/run.mjs",
-    "e2e:quick": "node tests/e2e/run.mjs --jobs 2 menu mic-refused safari-session own-songs embedded stored-data hostile-midi locked-down strip fingers",
+    "e2e:quick": "node tests/e2e/run.mjs --jobs 2 menu mic-refused safari-session own-songs embedded stored-data hostile-midi locked-down installable strip fingers",
     "screenshots": "node tools/screenshots.mjs"
   },
   "dependencies": {
