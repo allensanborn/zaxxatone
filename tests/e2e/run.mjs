@@ -2544,6 +2544,7 @@ async function flowDuet() {
     out.push(['duet: choosing a part explains what to do', await B.evaluate(() => /same song/.test(document.querySelector('#duetHelp').innerText)), '']);
     await B.click('button.song[data-id="warm-up"]');
     await B.waitForFunction(() => !document.querySelector('#duet').hidden);
+    await B.waitForFunction(() => document.querySelector('#duetText').innerText !== '', null, { timeout: 3000 }).catch(() => {});
     const checking = await B.evaluate(() => ({ state: window.__zx.duetState().state, text: document.querySelector('#duetText').innerText }));
     out.push(['duet: a device first checks that it can hear itself', checking.state === 'checking' && /hear itself/.test(checking.text), JSON.stringify(checking)]);
     await B.waitForFunction(() => window.__zx.duetState().state === 'listening', null, { timeout: 5000 });

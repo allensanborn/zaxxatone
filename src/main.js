@@ -116,6 +116,10 @@ const duetOffered = (() => {
     return false;
   }
 })();
+// Between the last tick of the countdown and the tune: the microphone is let go, and the
+// device's sound given time to settle (a phone plays more quietly, and through another path,
+// while its microphone is open). The same on both devices.
+const DUET_SETTLE = 2; // s
 const DUET_WAIT = 90; // s: how long one device waits for the other
 
 // ---- helpers ------------------------------------------------------------------
@@ -341,7 +345,7 @@ async function startDuet(song) {
   $('#duetTitle').textContent = `Duet: ${song.title}`;
   $('#duetText').textContent = '';
   $('#duetCount').textContent = '';
-  duo = { song, role: duetRole, duet: new Duet(duetRole, ctx.sampleRate, ctx.currentTime), clock: new Heard(ctx.sampleRate), since: ctx.currentTime, said: '' };
+  duo = { song, role: duetRole, duet: new Duet(duetRole, ctx.sampleRate, ctx.currentTime), clock: new Heard(ctx.sampleRate), since: ctx.currentTime, said: '', aheads: [], going: 0, after: undefined };
 }
 
 function endDuet(message) {
@@ -357,6 +361,15 @@ function endDuet(message) {
 function updateDuet() {
   const d = duo;
   const now = audio.ctx.currentTime;
+  // How far the audio clock is ahead of the page's. Read from a page the audio clock stands
+  // still between its steps, so the largest of the last readings is the nearest to the truth.
+  const ahead = now - performance.now() / 1000;
+  if (d.going) {
+    if (performance.now() >= d.going) d.after = d.after === undefined ? ahead : Math.max(d.after, ahead);
+    return; // lined up: waiting for the moment (see duetGo)
+  }
+  d.aheads.push(ahead);
+  if (d.aheads.length > 45) d.aheads.shift();
   const buf = mic.wide();
   if (!buf || mic.lost) {
     endDuet('The microphone stopped. Check that nothing else is using it, then try again.');
@@ -370,8 +383,7 @@ function updateDuet() {
   const own = duet.loopKnown ? `${Math.round(duet.loop * 1000)} ms, measured, at level ${duet.level.toFixed(3)}` : 'not heard';
   duetNote = `duet: ${d.role === 'lead' ? 'started here' : 'joined here'}; this device's sound, out and in again: ${own}; ticks of the other device heard: ${duet.heard}${d.role === 'lead' && duet.heard ? `; its last one ${Math.round(Math.abs(duet.offBy) * 1000)} ms off the half-way point` : ''}`;
   if (s === 'go') {
-    duo = null;
-    startSong(d.song, 'touch', duet.startAt);
+    duetGo(d, duet.startAt);
     return;
   }
   if (s === 'lost') {
@@ -398,9 +410,43 @@ function updateDuet() {
   if ($('#duetCount').textContent !== count) $('#duetCount').textContent = count;
 }
 
+// How late the device says its sound is (s), or NaN if it does not say.
+function saidLatency() {
+  const v = audio.ctx.outputLatency;
+  return v > 0.001 && v < 1 ? v : NaN;
+}
+
+// The two are lined up: the tune begins DUET_SETTLE after the moment agreed (the same wait on
+// both). The microphone has done its work and is let go at once, so that the flight is played
+// at the device's full volume. Letting go can stop a phone's sound for a moment and change how
+// late it is, so the moment is carried across on the page's own clock, which nothing stops,
+// and moved by the change in the lateness the device reports, if it reports one.
+function duetGo(d, startAt) {
+  d.going = performance.now() + 500; // from then the clocks are compared afresh
+  const wallStart = startAt + DUET_SETTLE - Math.max(...d.aheads); // on the page's clock
+  const before = saidLatency();
+  releaseMic();
+  $('#duetText').textContent = 'In step. Starting…';
+  $('#duetCount').textContent = '';
+  setTimeout(async () => {
+    if (duo !== d) return; // cancelled meanwhile
+    try {
+      await audio.unlock();
+    } catch {
+      /* startSong says so */
+    }
+    if (duo !== d) return;
+    duo = null;
+    const after = saidLatency();
+    const shift = Math.abs(before - after) < 0.3 ? before - after : 0;
+    duetNote += `; sound said to be ${Math.round(before * 1000)} ms late with the microphone open and ${Math.round(after * 1000)} without`;
+    const ahead = d.after === undefined ? audio.ctx.currentTime - performance.now() / 1000 : d.after;
+    startSong(d.song, 'touch', wallStart + ahead + shift);
+  }, (DUET_SETTLE - 0.9) * 1000);
+}
+
 // at: the moment (audio clock) agreed with another device for the first sound of the count-in
-// (a duet). The microphone stays open through such a flight: letting go of it can re-route a
-// phone's sound, and with it how late the sound is.
+// (a duet).
 async function startSong(song, modeOverride, at = 0) {
   const mode = modeOverride || settings.mode;
   if (!at) duetNote = '';
@@ -412,7 +458,7 @@ async function startSong(song, modeOverride, at = 0) {
   }
   clearTimeout(micIdleTimer);
   if (mode !== 'mic') {
-    if (!at) releaseMic();
+    releaseMic();
   } else if (!game.inject) {
     try {
       await mic.start();
@@ -478,7 +524,6 @@ game.onEvent = (type, data) => {
     }
     showSheet('#pause');
     if (game.mode === 'mic') releaseMicSoon(); // a long pause does not keep the microphone; resuming opens it again
-    else releaseMic(); // a duet's flight: the two are out of step from here, and nothing listens
   } else if (type === 'resume') {
     applyFingers(); // the note of a finger that is still down sounds again; one that lifted meanwhile is over
   } else if (type === 'echo') {
@@ -495,7 +540,6 @@ game.onEvent = (type, data) => {
     doneAt = performance.now();
     keepAwake(false);
     if (data.mode === 'mic') releaseMicSoon();
-    else releaseMic(); // a duet's flight held it open
     showResults(data);
   }
 };
