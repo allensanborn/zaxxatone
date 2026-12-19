@@ -334,6 +334,22 @@ export class MicInput {
     return out;
   }
 
+  // The duet's ears (see duet.js): the newest 170 ms or so of the sound, raw, so that a
+  // picture drawn late loses none of it. Null when the microphone is not open.
+  wide() {
+    if (!this.open || !this.analyser || !this.analyser.getFloatTimeDomainData) return null;
+    if (!this._wide) {
+      const an = this.audio.ctx.createAnalyser();
+      an.fftSize = 8192;
+      an.smoothingTimeConstant = 0;
+      this._hp.connect(an);
+      this._wide = an;
+      this._wideBuf = new Float32Array(an.fftSize);
+    }
+    this._wide.getFloatTimeDomainData(this._wideBuf);
+    return this._wideBuf;
+  }
+
   // Let go of the microphone (the browser's recording mark goes out) and of any stand-in node.
   stop() {
     this._gen++;
@@ -350,6 +366,7 @@ export class MicInput {
     this.stream = null;
     this.source = null;
     this.analyser = null;
+    this._wide = null;
     this.open = false;
     this.lost = false;
   }

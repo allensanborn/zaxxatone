@@ -20,10 +20,10 @@ An isometric flying game that trains you to play in tune on an Otamatone, or any
 ## Three ways to play
 
 - **Instrument:** the microphone listens, and the pitch you play flies the ship. Any octave counts.
-- **Touch:** no instrument needed. Press and slide on the pitch strip.
+- **Touch:** no instrument needed. Press and slide on the pitch strip. Two players with a device each can fly the same tune together: see [A duet](docs/playing.md#a-duet).
 - **Demo:** the ship flies the tune by itself, so you can hear it and see where the notes lie.
 
-Headphones are best in Instrument mode. Nothing leaves your device: the sound is analysed in the page and is never recorded, stored or sent.
+Headphones are best in Instrument mode. Nothing leaves your device: the sound is analysed in the page and is never recorded, stored or sent. (In a duet the two devices line up by ticking at each other, and that is all that passes between them.)
 
 ## Build it yourself
 

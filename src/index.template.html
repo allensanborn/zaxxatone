@@ -37,6 +37,15 @@
       <div class="row">
         <button type="button" class="btn" id="btnCheck">Sound check</button>
       </div>
+      <div class="opt" id="duetRow" hidden>
+        <div class="lab">Duet<small>Two players, a device each</small></div>
+        <div class="seg small" id="duetRoles" role="group" aria-label="Duet">
+          <button type="button" data-duet="" aria-pressed="true">Off</button>
+          <button type="button" data-duet="lead" aria-pressed="false">Start a duet</button>
+          <button type="button" data-duet="follow" aria-pressed="false">Join a duet</button>
+        </div>
+      </div>
+      <p class="help" id="duetHelp" hidden></p>
     </section>
 
     <section aria-label="Songs">
@@ -205,6 +214,18 @@
     <div class="actions">
       <button type="button" class="btn primary" id="btnCopyReport">Copy</button>
       <button type="button" class="btn" id="btnReportDone">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="sheet" id="duet" hidden>
+  <div class="box" role="dialog" aria-labelledby="duetTitle">
+    <h3 id="duetTitle"></h3>
+    <p id="duetText" aria-live="polite"></p>
+    <p class="duetCount" id="duetCount" aria-hidden="true"></p>
+    <p class="fine">The microphone listens for the two devices' ticks and for nothing else. No sound is recorded, and nothing is sent anywhere.</p>
+    <div class="actions">
+      <button type="button" class="btn" id="duetCancel">Cancel</button>
     </div>
   </div>
 </div>

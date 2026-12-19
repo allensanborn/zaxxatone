@@ -31,8 +31,21 @@ Headphones are best. Without them the game hears its own guide notes through the
 ## Three ways to play
 
 - **Instrument:** the microphone listens, and the pitch you play flies the ship. Any octave counts: an Otamatone set an octave above or below the written tune scores the same.
-- **Touch:** no instrument needed. Press and slide on the pitch strip at the side of the screen, the game's stand-in for the ribbon on an Otamatone's stem. Anywhere else on the screen works too, and so do the arrow keys, with Space to sustain. With two fingers down, the one that came last plays; lift it and the other has the note back. Good for learning how a tune goes.
+- **Touch:** no instrument needed (two players can fly together: see [A duet](#a-duet)). Press and slide on the pitch strip at the side of the screen, the game's stand-in for the ribbon on an Otamatone's stem. Anywhere else on the screen works too, and so do the arrow keys, with Space to sustain. With two fingers down, the one that came last plays; lift it and the other has the note back. Good for learning how a tune goes.
 - **Demo:** the ship flies the tune by itself so you can hear it and see where the notes lie.
+
+## A duet
+
+Two players, each with a device of their own, fly the same tune at the same moment in Touch mode, and compare scores at the end (or just play it together). The two devices agree on when to start by sound alone: nothing passes between them but ticks.
+
+1. On both devices choose **Touch**. Set the same **Speed** on both.
+2. On one, choose **Start a duet** and tap a song. It starts to tick, twice a second.
+3. On the other, choose **Join a duet** and tap the same song. It listens for the ticks, finds their beat and answers with a higher tone in between: tick, tock.
+4. When the first device hears the tocks fall where they should, it counts down eight ticks, each a step higher than the last, and both show the count. The tune's own count-in follows on both, together.
+
+For that to work the devices have to hear each other and themselves: keep them within a metre or so, with the volume well up, and without headphones or a Bluetooth speaker that the microphone cannot hear. The browser asks for the microphone on both; it is used for the ticks and for nothing else (see [Privacy and security](privacy-and-security.md)). Each device keeps its own score. The song is not passed across, so picking the same one, at the same speed, is up to the players. Pausing, or leaving the page, puts that device out of step; go back to the song list and start again. Either order works: the one that joins can be waiting before the other starts. A device that hears no answer for a minute and a half gives up and says so.
+
+This has been tried only in a simulated room and between two copies of the game in one browser, not yet on two real devices: see [Not tested, and known limits](limits.md).
 
 ## What you see
 
