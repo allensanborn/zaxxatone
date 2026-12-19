@@ -252,7 +252,7 @@ export class AudioEngine {
   //       pips (bool: the pings are the short ones, for when the microphone is listening),
   //       onPing(time, isCountIn, midi): called for every pitched guide sound as it is scheduled.
   // A plain tone of an exact length, for the duet's ticks (see duet.js).
-  tone(hz, when, len, edge, level = 0.35) {
+  tone(hz, when, len, edge, level = 0.7) {
     const ctx = this.ctx;
     const osc = ctx.createOscillator();
     osc.frequency.value = hz;
