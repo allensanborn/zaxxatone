@@ -2454,7 +2454,7 @@ async function flowDuet() {
   fs.cpSync(path.join(root, 'dist/site'), dir, { recursive: true });
   fs.writeFileSync(
     path.join(dir, 'two.html'),
-    '<!DOCTYPE html><title>two devices</title><style>html,body{height:100%;margin:0;background:#000;display:flex}iframe{border:0;width:50%;height:100%}</style><iframe id="a" src="index.html?duet"></iframe><iframe id="b" src="index.html?duet"></iframe>',
+    '<!DOCTYPE html><title>two devices</title><style>html,body{height:100%;margin:0;background:#000;display:flex}iframe{border:0;width:50%;height:100%}</style><iframe id="a" src="index.html"></iframe><iframe id="b" src="index.html"></iframe>',
   );
   const site = await serveDir(dir);
   const browser = await launch({ args: BASE_ARGS });
@@ -2466,12 +2466,6 @@ async function flowDuet() {
       if (m.type() === 'error' || m.type() === 'warning') problems.push(`${m.type()}: ${m.text()}`);
     });
     page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
-    await page.goto(`http://127.0.0.1:${site.address().port}/two.html`);
-    // on trial: the plain address does not offer it
-    await page.goto(`http://127.0.0.1:${site.address().port}/index.html`);
-    await page.waitForFunction(() => window.__zx && window.__zx.songs.length > 0);
-    await page.click('#modes button[data-mode="touch"]');
-    out.push(['duet: not offered on the plain address, only with ?duet', await page.evaluate(() => document.querySelector('#duetRow').hidden), '']);
     await page.goto(`http://127.0.0.1:${site.address().port}/two.html`);
     const A = await (await page.waitForSelector('#a')).contentFrame();
     const B = await (await page.waitForSelector('#b')).contentFrame();
