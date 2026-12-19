@@ -22,6 +22,7 @@ function rng(seed) {
 // them), self / other (how loud a device hears itself and the other), noise, clip (the
 // microphone's ceiling), ring (a room's echo: { level, t60 }), stray (a function of world time
 // giving extra sound in both microphones), deaf: [bool, bool] (a device that cannot hear itself)
+// selfAt(i, w): how loud device i hears itself at world time w (the volume being turned up).
 // mute(i, w): device i's speaker is off at world time w. stall(i, w): extra seconds before
 // device i's next picture. watch(lead, w): called at every picture, with the leader's duet. until: 'go' (both started, the default) or 'end' (run all the seconds)
 export function duetRoom(opts = {}) {
@@ -55,7 +56,7 @@ export function duetRoom(opts = {}) {
     const air = w - o.in[d.i];
     let x = (rand() * 2 - 1) * o.noise * 1.7;
     for (const src of dev) {
-      const gain = src === d ? (o.deaf[d.i] ? 0 : o.self) : o.other;
+      const gain = src === d ? (o.deaf[d.i] ? 0 : o.selfAt ? o.selfAt(d.i, w) : o.self) : o.other;
       const lag = src === d ? 0 : o.apart;
       if (!gain) continue;
       for (const tone of src.tones) {

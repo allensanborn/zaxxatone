@@ -2529,7 +2529,7 @@ async function flowDuet() {
           late(node).connect(an);
           return an;
         };
-        window.__room[k] = { ctx, own: tap(ownGain), theirs: tap(theirs), zx: zx[k] };
+        window.__room[k] = { ctx, own: tap(ownGain), theirs: tap(theirs), zx: zx[k], quiet: () => (ownGain.gain.value = 0), loud: () => (ownGain.gain.value = 0.6) };
       }
     }, { OUT, IN });
 
@@ -2538,7 +2538,10 @@ async function flowDuet() {
     out.push(['duet: choosing a part explains what to do', await B.evaluate(() => /same song/.test(document.querySelector('#duetHelp').innerText)), '']);
     await B.click('button.song[data-id="warm-up"]');
     await B.waitForFunction(() => !document.querySelector('#duet').hidden);
-    await sleep(1500);
+    const checking = await B.evaluate(() => ({ state: window.__zx.duetState().state, text: document.querySelector('#duetText').innerText }));
+    out.push(['duet: a device first checks that it can hear itself', checking.state === 'checking' && /hear itself/.test(checking.text), JSON.stringify(checking)]);
+    await B.waitForFunction(() => window.__zx.duetState().state === 'listening', null, { timeout: 5000 });
+    await sleep(1200);
     const waiting = await B.evaluate(() => ({ state: window.__zx.duetState() && window.__zx.duetState().state, text: document.querySelector('#duetText').innerText, game: window.__zx.game.state }));
     out.push(['duet: the one who joins listens, and starts nothing by itself', waiting.state === 'listening' && /Listening/.test(waiting.text) && waiting.game === 'idle', JSON.stringify(waiting)]);
     if (wantShots) await page.screenshot({ path: path.join(work, 'shots', 'duet-waiting.png') });
@@ -2594,7 +2597,7 @@ async function flowDuet() {
     const hud = await page.evaluate(() => ['#a', '#b'].map((id) => document.querySelector(id).contentWindow.document.querySelector('#hudTitle').innerText));
     out.push(['duet: both fly the song, in Touch, and say it is a duet', m.a.mode === 'touch' && m.b.mode === 'touch' && hud.every((h) => /^Duet · /.test(h)), hud.join(' | ')]);
     const report = await B.evaluate(() => window.__zx.flightReportText());
-    out.push(['duet: the flight report says how the two were lined up', /duet: joined here; this device's sound, out and in again: \d+ ms, measured; ticks of the other device heard: \d+/.test(report), (report.split('\n').find((l) => /duet:/.test(l)) || '').trim()]);
+    out.push(['duet: the flight report says how the two were lined up', /duet: joined here; this device's sound, out and in again: \d+ ms, measured, at level [\d.]+; ticks of the other device heard: \d+/.test(report), (report.split('\n').find((l) => /duet:/.test(l)) || '').trim()]);
     if (wantShots) await page.screenshot({ path: path.join(work, 'shots', 'duet-flying.png') });
 
     // back on the menu: a device alone ticks, says what to do, and stops at Cancel
@@ -2605,6 +2608,17 @@ async function flowDuet() {
     await sleep(2500);
     const alone = await A.evaluate(() => ({ state: window.__zx.duetState().state, heard: window.__zx.duetState().heard, game: window.__zx.game.state }));
     out.push(['duet: a starter that gets no answer goes on ticking and starts nothing', alone.state === 'ticking' && alone.heard === 0 && alone.game === 'idle', JSON.stringify(alone)]);
+    await A.click('#duetCancel');
+    // a device with its volume down: it does not begin, and asks for more
+    await page.evaluate(() => window.__room.a.quiet());
+    await A.click('button.song[data-id="warm-up"]');
+    await A.waitForFunction(() => /Turn the volume up/.test(document.querySelector('#duetText').innerText), null, { timeout: 6000 });
+    await sleep(1500);
+    const low = await A.evaluate(() => ({ state: window.__zx.duetState().state, unheard: window.__zx.duetState().unheard }));
+    out.push(['duet: a device that cannot hear itself asks for the volume to be turned up, and does not begin', low.state === 'checking' && low.unheard, JSON.stringify(low)]);
+    await page.evaluate(() => window.__room.a.loud());
+    await A.waitForFunction(() => window.__zx.duetState().state === 'ticking', null, { timeout: 6000 });
+    out.push(['duet: with the volume up it finds itself and goes on', /Ticking/.test(await A.evaluate(() => document.querySelector('#duetText').innerText)), '']);
     await A.click('#duetCancel');
     const after = await A.evaluate(() => ({ sheet: document.querySelector('#duet').hidden, duet: window.__zx.duetState(), menu: !document.querySelector('#menu').hidden }));
     out.push(['duet: Cancel puts the sheet away and stops the ticking', after.sheet && after.duet === null && after.menu, JSON.stringify(after)]);

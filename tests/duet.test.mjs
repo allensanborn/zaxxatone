@@ -2,7 +2,7 @@
 // stand in is tests/sim/duet-room.mjs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ToneEars, Heard, Duet, PERIOD, TONE_LEN, TONE_EDGE, BEACON_HZ, ANSWER_HZ, COUNT_FROM, countHz } from '../src/duet.js';
+import { ToneEars, Heard, Duet, PERIOD, TONE_LEN, TONE_EDGE, BEACON_HZ, ANSWER_HZ, COUNT_FROM, CHECK_HZ, countHz } from '../src/duet.js';
 import { duetRoom } from './sim/duet-room.mjs';
 
 const SR = 48000;
@@ -34,7 +34,7 @@ function listen(buf, pitches, piece = 800) {
 }
 
 test('duet: the pitches are far enough apart to be told from each other, and the countdown climbs', () => {
-  const all = [BEACON_HZ, ANSWER_HZ];
+  const all = [BEACON_HZ, ANSWER_HZ, CHECK_HZ.lead, CHECK_HZ.follow];
   for (let n = COUNT_FROM; n >= 1; n--) all.push(countHz(n));
   for (const hz of all) assert.equal(hz % 125, 0, `${hz} Hz`);
   const sorted = all.slice().sort((a, b) => a - b);
@@ -160,15 +160,34 @@ test('duet: across a room the two are apart by the time sound takes to cross it,
   assert.ok(r.apart > 0 && r.apart < 0.015, `${ms(r.apart)} ms`);
 });
 
-test('duet: a device that cannot hear itself still starts, on a guess, and says so', () => {
-  const a = duetRoom({ deaf: [true, false], seconds: 24 });
-  assert.equal(`${a.lead.state} ${a.follow.state}`, 'go go');
-  assert.equal(a.lead.loopKnown, false);
-  assert.ok(Math.abs(a.apart) < 0.012, `${ms(a.apart)} ms apart: the leader's own lateness does not matter to the start`);
-  const b = duetRoom({ deaf: [false, true], seconds: 24 });
-  assert.equal(`${b.lead.state} ${b.follow.state}`, 'go go');
-  assert.equal(b.follow.loopKnown, false);
-  assert.ok(Math.abs(b.apart) < 0.06, `${ms(b.apart)} ms apart, on a guess of 50 ms for 80`);
+test('duet: a device that cannot hear itself does not begin: it asks for more volume, and nothing starts', () => {
+  const a = duetRoom({ deaf: [true, false], seconds: 12, until: 'end' });
+  assert.equal(a.lead.state, 'checking');
+  assert.equal(a.lead.unheard, true);
+  assert.equal(a.follow.state, 'listening', 'the other one is ready, and waits');
+  assert.equal(a.follow.heard, 0, 'a device that is checking itself is not taken for one that ticks');
+  const b = duetRoom({ deaf: [false, true], seconds: 12, until: 'end' });
+  assert.equal(b.follow.state, 'checking');
+  assert.equal(b.follow.unheard, true);
+  assert.equal(b.lead.state, 'ticking');
+  assert.equal(b.lead.heard, 0);
+});
+
+test('duet: the volume turned up part-way through, the device finds itself and the two go on', () => {
+  const r = duetRoom({ selfAt: (i, w) => (i === 1 && w < 5 ? 0 : 0.6), seconds: 24 });
+  assert.equal(`${r.lead.state} ${r.follow.state}`, 'go go');
+  assert.ok(r.startAir[0] > 9, 'not before the joiner could hear itself');
+  assert.ok(Math.abs(r.apart) < 0.008, `${ms(r.apart)} ms apart`);
+});
+
+test('duet: each device is ready within two seconds, having heard itself three times alike', () => {
+  for (const role of ['lead', 'follow']) {
+    const r = duetRoom({ other: 0, seconds: 2, until: 'end' });
+    const d = r[role];
+    assert.notEqual(d.state, 'checking', role);
+    assert.ok(d.loopKnown);
+    assert.equal(d.unheard, false);
+  }
 });
 
 test('duet: a leader that hears no answer never counts down', () => {
@@ -222,11 +241,16 @@ test('duet: one countdown tick heard twice is enough to start on, and each says 
   assert.ok(Math.abs(r.apart) < 0.012, `${ms(r.apart)} ms apart`);
 });
 
-test('duet: the leader asks for each tick once, on its beat, and the countdown is eight of them', () => {
-  const d = new Duet('lead', SR, 10);
-  const asked = [];
-  for (let now = 10; now < 13; now += 1 / 60) asked.push(...d.tones(now));
-  assert.ok(asked.length >= 5);
-  for (let i = 1; i < asked.length; i++) assert.ok(Math.abs(asked[i].at - asked[i - 1].at - PERIOD) < 1e-9);
-  assert.ok(asked.every((t) => t.hz === BEACON_HZ));
+test('duet: a device that has not heard itself plays its check tone and nothing else', () => {
+  for (const role of ['lead', 'follow']) {
+    const d = new Duet(role, SR, 10);
+    const asked = [];
+    for (let now = 10; now < 13; now += 1 / 60) asked.push(...d.tones(now));
+    assert.ok(asked.length >= 5);
+    assert.ok(asked.every((t) => t.hz === CHECK_HZ[role]), role);
+    assert.equal(d.state, 'checking');
+    assert.equal(d.unheard, true);
+  }
+  assert.notEqual(CHECK_HZ.lead, CHECK_HZ.follow, 'two devices checking at once do not take each other for themselves');
+  void PERIOD;
 });

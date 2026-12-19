@@ -359,7 +359,7 @@ function updateDuet() {
   for (const tone of duet.tones(now)) audio.tone(tone.hz, tone.at, TONE_LEN, TONE_EDGE);
   const s = duet.state;
   const waited = now - d.since;
-  const own = duet.loopKnown ? `${Math.round(duet.loop * 1000)} ms, measured` : `${Math.round(duet.loop * 1000)} ms, a guess: its own ticks were not heard`;
+  const own = duet.loopKnown ? `${Math.round(duet.loop * 1000)} ms, measured, at level ${duet.level.toFixed(3)}` : 'not heard';
   duetNote = `duet: ${d.role === 'lead' ? 'started here' : 'joined here'}; this device's sound, out and in again: ${own}; ticks of the other device heard: ${duet.heard}${d.role === 'lead' && duet.heard ? `; its last one ${Math.round(Math.abs(duet.offBy) * 1000)} ms off the half-way point` : ''}`;
   if (s === 'go') {
     duo = null;
@@ -370,18 +370,21 @@ function updateDuet() {
     endDuet('The countdown was not heard clearly. Bring the two devices closer, turn both up, and start again.');
     return;
   }
+  if (s === 'checking' && waited > DUET_WAIT) {
+    endDuet('This device could not hear its own ticks, so it cannot line up with another. Turn its volume up, unplug headphones, and try again.');
+    return;
+  }
   if (s !== 'counting' && waited > DUET_WAIT) {
     endDuet(d.role === 'lead' ? 'The other device did not answer. On it, choose Touch, Join a duet and the same song; keep the two close, with the volume up.' : 'The other device’s ticks were not heard. On it, choose Touch, Start a duet and the same song; keep the two close, with the volume up.');
     return;
   }
-  const deaf = !duet.loopKnown && waited > 4 && (d.role === 'lead' || s === 'answering') ? ' This device cannot hear its own ticks: turn its volume up, and unplug headphones.' : '';
   const speed = `${Math.round(settings.speed * 100)}%`;
   let text;
-  if (s === 'ticking') text = duet.heard ? 'The other device is answering. Lining up…' : `Ticking. On the other device: Touch, Join a duet, then this song at ${speed} speed.`;
+  if (s === 'checking') text = duet.unheard ? 'Turn the volume up. This device cannot hear its own ticks yet, and has to before the two can line up. (Headphones have to be unplugged.)' : 'Checking that this device can hear itself…';
+  else if (s === 'ticking') text = duet.heard ? 'The other device is answering. Lining up…' : `Ticking. On the other device: Touch, Join a duet, then this song at ${speed} speed.`;
   else if (s === 'listening') text = duet.heard ? 'Hearing ticks. Finding the beat…' : `Listening for the other device’s ticks. On it: Touch, Start a duet, then this song at ${speed} speed.`;
   else if (s === 'answering') text = 'Found the beat, and answering. The other device starts the countdown.';
   else text = 'In step. Get ready…';
-  text += deaf;
   if (text !== d.said) $('#duetText').textContent = d.said = text;
   const count = s === 'counting' && duet.left > 0 ? String(duet.left) : '';
   if ($('#duetCount').textContent !== count) $('#duetCount').textContent = count;

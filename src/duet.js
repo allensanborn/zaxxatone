@@ -4,6 +4,10 @@
 //
 // One device leads and one follows.
 //
+//   0. Before anything else each device checks itself: it plays a tone of a pitch of its own
+//      and listens for it. Until it has heard itself three times, each as late as the others,
+//      it neither ticks nor answers: a device that cannot hear itself (the volume is down,
+//      headphones are in) cannot line up, and says so.
 //   1. The leader ticks: a short tone of one pitch and one exact length, twice a second.
 //   2. The follower listens for that tone and nothing else, and finds the beat of it. Then it
 //      answers with a tone of another pitch, half-way between the leader's ticks: tick, tock.
@@ -30,6 +34,11 @@ export const TONE_EDGE = 0.004; // s: its fade in and out
 export const BEACON_HZ = 2500; // the leader's tick
 export const ANSWER_HZ = 3000; // the follower's tock
 export const COUNT_FROM = 8; // the countdown's ticks
+export const CHECK_HZ = { lead: 2000, follow: 2250 }; // a device's check of itself, by its part
+const CHECK_EVERY = 0.4; // s between the tones of that check
+const CHECK_TONES = 3; // of them heard, each as late as the others, and the device is ready
+const CHECK_SPREAD = 0.006; // s
+const CHECK_SLOW = 2; // s of checking with nothing heard: the volume is too low
 // The pitch of the countdown tick with n beats to go, n = 1..COUNT_FROM: it climbs to the start.
 export const countHz = (n) => 3500 + 250 * (COUNT_FROM - n);
 
@@ -279,6 +288,7 @@ const beside = (x, near) => x - Math.round((x - near) / PERIOD) * PERIOD;
 const PITCHES = [BEACON_HZ, ANSWER_HZ];
 for (let n = COUNT_FROM; n >= 1; n--) PITCHES.push(countHz(n));
 const COUNT_AT = 2; // PITCHES[COUNT_AT + (COUNT_FROM - n)] is the countdown tick with n to go
+PITCHES.push(CHECK_HZ.lead, CHECK_HZ.follow);
 
 // One device's part in the duet. role: 'lead' or 'follow'. Times are the device's own audio
 // clock, in seconds.
@@ -286,14 +296,19 @@ const COUNT_AT = 2; // PITCHES[COUNT_AT + (COUNT_FROM - n)] is the countdown tic
 //   hear(buf, fresh, now)  the microphone's newest window: its last `fresh` samples are new,
 //                          the last of them heard at `now`. fresh < 0: sound was missed.
 //   tones(now)             the tones to play now: [{ hz, at }], each asked for once.
-//   state                  'ticking' | 'listening' | 'answering' | 'counting' | 'go' | 'lost'
+//   state                  'checking' | 'ticking' | 'listening' | 'answering' | 'counting' |
+//                          'go' | 'lost'
+//   unheard                while checking: this device has not heard itself for a while
 //   startAt                once counting (the leader) or go (the follower): the moment to ask
 //                          for the first sound of the tune.
 export class Duet {
   constructor(role, sampleRate, now) {
     this.role = role;
     this.ears = new ToneEars(sampleRate, PITCHES);
-    this.state = role === 'lead' ? 'ticking' : 'listening';
+    this.state = 'checking';
+    this.unheard = false;
+    this.level = 0; // how loud this device last heard itself (full scale = 1)
+    this._since = now;
     this.startAt = 0;
     this.left = 0; // beats to go, while counting
     this.loop = GUESS_LOOP; // this device's own sound, out and in again (s)
@@ -336,11 +351,20 @@ export class Duet {
     return best;
   }
 
-  _measure(took) {
+  _measure(took, level) {
+    this.level = level;
     this._loops.push(took);
     if (this._loops.length > 5) this._loops.shift();
     this.loop = median(this._loops);
     this.loopKnown = this._loops.length >= 2;
+    if (this.state !== 'checking' || this._loops.length < CHECK_TONES) return;
+    const last = this._loops.slice(-CHECK_TONES);
+    if (Math.max(...last) - Math.min(...last) > CHECK_SPREAD) return;
+    // this device hears itself, steadily: it is ready
+    this.unheard = false;
+    this.state = this.role === 'lead' ? 'ticking' : 'listening';
+    this._next = this.role === 'lead' ? -Infinity : this._next;
+    if (this.role === 'follow') this._lock(this._lastTick);
   }
 
   _tone(f, now) {
@@ -348,19 +372,19 @@ export class Duet {
     const own = this._own(hz, f.t);
     if (this.role === 'lead') {
       if (own) {
-        this._measure(f.t - own.at);
+        this._since = now;
+        this._measure(f.t - own.at, f.level);
         return;
       }
-      if (hz !== ANSWER_HZ || this.state !== 'ticking') return;
+      if (hz !== ANSWER_HZ || this.state !== 'ticking') return; // (a device still checking itself hears nobody)
       this.heard++;
       // Where the tock fell between this device's own ticks, as both were heard by the same
       // microphone: half-way is right.
       const tick = this._next + this.loop; // one of the ticks, as heard
       const off = beside(f.t - PERIOD / 2, tick) - tick;
-      // In step: on the half-way point, and where the tock before it was. A leader that
-      // cannot hear its own ticks does not know where half-way is, and goes by the tocks being
-      // steady; so does one whose follower stays steadily off (it cannot hear itself), after
-      // a while.
+      // In step: on the half-way point, and where the tock before it was. Tocks that stay
+      // steadily off the half-way point are taken too, after a while: the follower has done
+      // what it can.
       const steady = f.t - this._lastTock < PERIOD * 1.6 && Math.abs(off - this.offBy) <= STEADY;
       this._steady = steady ? this._steady + 1 : 0;
       const on = this.loopKnown ? Math.abs(off) <= IN_STEP : steady;
@@ -378,10 +402,11 @@ export class Duet {
     }
     // the follower
     if (own) {
-      if (hz === ANSWER_HZ) this._measure(f.t - own.at);
+      this._since = now;
+      if (hz === ANSWER_HZ || hz === CHECK_HZ.follow) this._measure(f.t - own.at, f.level);
       return;
     }
-    if (hz === ANSWER_HZ) return; // somebody else's tock
+    if (hz === ANSWER_HZ || f.pitch >= COUNT_AT + COUNT_FROM) return; // somebody else's tock, or a check
     if (this.state === 'go' || this.state === 'lost') return;
     this.heard++;
     this._lastTick = f.t;
@@ -420,8 +445,18 @@ export class Duet {
       if (this._mine.length > 12) this._mine.shift();
       out.push(tone);
     };
+    if (this.state === 'checking') {
+      this.unheard = now - this._since > CHECK_SLOW;
+      if (this._next < now + AHEAD) {
+        const at = Math.max(this._next, now + 0.02);
+        this._next = at + CHECK_EVERY;
+        ask(CHECK_HZ[this.role], at);
+      }
+      return out;
+    }
     if (this.role === 'lead') {
       if (this.state === 'go') return out;
+      if (this._next === -Infinity) this._next = now + 0.25; // the first tick after the check
       while (this._next < now + AHEAD) {
         const at = this._next;
         this._next += PERIOD;
