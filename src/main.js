@@ -108,14 +108,6 @@ const DUET_HELP = {
   lead: 'Tap a song. This device ticks until the other one answers, then counts you both in. On the other device: Touch, Join a duet, and the same song at the same speed. Keep the two near each other with the volume up, and no headphones.',
   follow: 'Tap the same song as the other player, at the same speed. This device listens for the other one’s ticks, answers them, and starts with it. Keep the two near each other with the volume up, and no headphones.',
 };
-// The duet is on trial: it is offered only on a page opened with ?duet in its address.
-const duetOffered = (() => {
-  try {
-    return new URLSearchParams(location.search).has('duet');
-  } catch {
-    return false;
-  }
-})();
 // Between the last tick of the countdown and the tune: the microphone is let go, and the
 // device's sound given time to settle (a phone plays more quietly, and through another path,
 // while its microphone is open). The same on both devices.
@@ -223,7 +215,7 @@ function renderMenu() {
   $('#modeHelp').textContent = MODE_HELP[mode];
   $('#btnCheck').hidden = mode !== 'mic';
   const duet = duetOn();
-  $('#duetRow').hidden = !(duetOffered && mode === 'touch' && micLikely);
+  $('#duetRow').hidden = !(mode === 'touch' && micLikely);
   for (const b of document.querySelectorAll('#duetRoles button')) b.setAttribute('aria-pressed', b.dataset.duet === (duet ? duetRole : '') ? 'true' : 'false');
   $('#duetHelp').hidden = !duet;
   $('#duetHelp').textContent = duet ? DUET_HELP[duetRole] : '';
@@ -317,7 +309,7 @@ function showSheet(id) {
 // ---- starting a song ------------------------------------------------------------
 
 // A duet is flown in Touch mode, by a device that can listen.
-const duetOn = () => duetOffered && !!duetRole && settings.mode === 'touch' && micLikely;
+const duetOn = () => !!duetRole && settings.mode === 'touch' && micLikely;
 
 // A tap on a song: fly it, or line up with the other device first.
 function fly(song) {

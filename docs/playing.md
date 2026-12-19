@@ -38,9 +38,7 @@ Headphones are best. Without them the game hears its own guide notes through the
 
 Two players, each with a device of their own, fly the same tune at the same moment in Touch mode, and compare scores at the end (or just play it together). The two devices agree on when to start by sound alone: nothing passes between them but ticks.
 
-**On trial.** The duet shows only when the game is opened with `?duet` at the end of its address: <https://allensanborn.github.io/zaxxatone/?duet>. Without it the game is as it was.
-
-1. On both devices open that address and choose **Touch**. Set the same **Speed** on both.
+1. On both devices choose **Touch** (the Duet choice appears under it, on any device with a microphone). Set the same **Speed** on both.
 2. On one, choose **Start a duet** and tap a song. It first checks that it can hear itself, with a few short tones; if it cannot, it says **Turn the volume up** and waits until it can. Then it starts to tick, twice a second.
 3. On the other, choose **Join a duet** and tap the same song. It checks itself the same way, then listens for the ticks, finds their beat and answers with a higher tone in between: tick, tock.
 4. When the first device hears the tocks fall where they should, it counts down eight ticks, each a step higher than the last, and both show the count. Both then let go of the microphone, and two seconds later the tune's own count-in follows on both, together. (While its microphone is open a phone plays quietly; the flight itself is at full volume.)
