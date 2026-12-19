@@ -592,6 +592,21 @@ textarea.reportText {
   margin: 8px 0;
 }
 
+#duetRow {
+  border-top: 0;
+  padding-bottom: 0;
+}
+
+.duetCount {
+  min-height: 76px;
+  font-size: 64px;
+  line-height: 76px;
+  font-weight: 800;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: var(--gold, #ffd24a);
+}
+
 .actions {
   display: flex;
   gap: 8px;

@@ -13,6 +13,7 @@ import { gateFor } from './tracker.js';
 import { flightReport } from './report.js';
 import { Fingers, InputLog } from './fingers.js';
 import { setUpApp, appLines } from './app.js';
+import { Duet, Heard, TONE_LEN, TONE_EDGE } from './duet.js';
 import { STORE_KEY, OLD_STORE_KEYS, MAX_OWN, cleanStore, cleanTitle, tuneToStored, storedToSong } from './store.js';
 
 // The build writes the version in (and the commit it was built from); run from source there is none.
@@ -97,6 +98,25 @@ let toldLoud = false;
 // A guide note this loud in the microphone (RMS, full scale = 1) is in the way of the player.
 const LOUD_ECHO = 0.15;
 let resumeTimer = 0;
+// A duet (see duet.js): which part this device takes ('' for none, 'lead' or 'follow'), chosen
+// on the menu and kept only while the page is open; the duet being lined up, if any; and what
+// the last one came to, for the flight report.
+let duetRole = '';
+let duo = null;
+let duetNote = '';
+const DUET_HELP = {
+  lead: 'Tap a song. This device ticks until the other one answers, then counts you both in. On the other device: Touch, Join a duet, and the same song at the same speed. Keep the two near each other with the volume up, and no headphones.',
+  follow: 'Tap the same song as the other player, at the same speed. This device listens for the other one’s ticks, answers them, and starts with it. Keep the two near each other with the volume up, and no headphones.',
+};
+// The duet is on trial: it is offered only on a page opened with ?duet in its address.
+const duetOffered = (() => {
+  try {
+    return new URLSearchParams(location.search).has('duet');
+  } catch {
+    return false;
+  }
+})();
+const DUET_WAIT = 90; // s: how long one device waits for the other
 
 // ---- helpers ------------------------------------------------------------------
 
@@ -198,6 +218,11 @@ function renderMenu() {
   }
   $('#modeHelp').textContent = MODE_HELP[mode];
   $('#btnCheck').hidden = mode !== 'mic';
+  const duet = duetOn();
+  $('#duetRow').hidden = !(duetOffered && mode === 'touch' && micLikely);
+  for (const b of document.querySelectorAll('#duetRoles button')) b.setAttribute('aria-pressed', b.dataset.duet === (duet ? duetRole : '') ? 'true' : 'false');
+  $('#duetHelp').hidden = !duet;
+  $('#duetHelp').textContent = duet ? DUET_HELP[duetRole] : '';
   $('#micNote').hidden = micLikely;
   if (!micLikely) {
     $('#micNote').textContent = embedded
@@ -253,6 +278,7 @@ function renderMenu() {
 }
 
 function showMenu() {
+  duo = null;
   game.stop();
   fingers.clear();
   releaseMic();
@@ -286,8 +312,98 @@ function showSheet(id) {
 
 // ---- starting a song ------------------------------------------------------------
 
-async function startSong(song, modeOverride) {
+// A duet is flown in Touch mode, by a device that can listen.
+const duetOn = () => duetOffered && !!duetRole && settings.mode === 'touch' && micLikely;
+
+// A tap on a song: fly it, or line up with the other device first.
+function fly(song) {
+  if (duetOn()) startDuet(song);
+  else startSong(song);
+}
+
+async function startDuet(song) {
+  clearTimeout(micIdleTimer);
+  duo = null;
+  try {
+    await audio.unlock();
+    await mic.start();
+  } catch (err) {
+    if (err.code !== 'cancelled') showProblem('Duet', `${err.message || 'The microphone could not be started.'} A duet needs the microphone, to hear the other device’s ticks.`, null, false);
+    return;
+  }
+  if (document.hidden) {
+    releaseMic();
+    return;
+  }
+  const ctx = audio.ctx;
+  showSheet('#duet');
+  keepAwake(true);
+  $('#duetTitle').textContent = `Duet: ${song.title}`;
+  $('#duetText').textContent = '';
+  $('#duetCount').textContent = '';
+  duo = { song, role: duetRole, duet: new Duet(duetRole, ctx.sampleRate, ctx.currentTime), clock: new Heard(ctx.sampleRate), since: ctx.currentTime, said: '' };
+}
+
+function endDuet(message) {
+  duo = null;
+  releaseMic();
+  keepAwake(false);
+  if (message) showProblem('Duet', message, null, false);
+  else hideSheets();
+}
+
+// Every picture while two devices line up: what the microphone heard goes to the duet, the
+// tones it asks for are played, and the sheet says where things stand.
+function updateDuet() {
+  const d = duo;
+  const now = audio.ctx.currentTime;
+  const buf = mic.wide();
+  if (!buf || mic.lost) {
+    endDuet('The microphone stopped. Check that nothing else is using it, then try again.');
+    return;
+  }
+  const duet = d.duet;
+  duet.hear(buf, d.clock.next(buf, now), d.clock.t);
+  for (const tone of duet.tones(now)) audio.tone(tone.hz, tone.at, TONE_LEN, TONE_EDGE);
+  const s = duet.state;
+  const waited = now - d.since;
+  const own = duet.loopKnown ? `${Math.round(duet.loop * 1000)} ms, measured, at level ${duet.level.toFixed(3)}` : 'not heard';
+  duetNote = `duet: ${d.role === 'lead' ? 'started here' : 'joined here'}; this device's sound, out and in again: ${own}; ticks of the other device heard: ${duet.heard}${d.role === 'lead' && duet.heard ? `; its last one ${Math.round(Math.abs(duet.offBy) * 1000)} ms off the half-way point` : ''}`;
+  if (s === 'go') {
+    duo = null;
+    startSong(d.song, 'touch', duet.startAt);
+    return;
+  }
+  if (s === 'lost') {
+    endDuet('The countdown was not heard clearly. Bring the two devices closer, turn both up, and start again.');
+    return;
+  }
+  if (s === 'checking' && waited > DUET_WAIT) {
+    endDuet('This device could not hear its own ticks, so it cannot line up with another. Turn its volume up, unplug headphones, and try again.');
+    return;
+  }
+  if (s !== 'counting' && waited > DUET_WAIT) {
+    endDuet(d.role === 'lead' ? 'The other device did not answer. On it, choose Touch, Join a duet and the same song; keep the two close, with the volume up.' : 'The other device’s ticks were not heard. On it, choose Touch, Start a duet and the same song; keep the two close, with the volume up.');
+    return;
+  }
+  const speed = `${Math.round(settings.speed * 100)}%`;
+  let text;
+  if (s === 'checking') text = duet.unheard ? 'Turn the volume up. This device cannot hear its own ticks yet, and has to before the two can line up. (Headphones have to be unplugged.)' : 'Checking that this device can hear itself…';
+  else if (s === 'ticking') text = duet.heard ? 'The other device is answering. Lining up…' : `Ticking. On the other device: Touch, Join a duet, then this song at ${speed} speed.`;
+  else if (s === 'listening') text = duet.heard ? 'Hearing ticks. Finding the beat…' : `Listening for the other device’s ticks. On it: Touch, Start a duet, then this song at ${speed} speed.`;
+  else if (s === 'answering') text = 'Found the beat, and answering. The other device starts the countdown.';
+  else text = 'In step. Get ready…';
+  if (text !== d.said) $('#duetText').textContent = d.said = text;
+  const count = s === 'counting' && duet.left > 0 ? String(duet.left) : '';
+  if ($('#duetCount').textContent !== count) $('#duetCount').textContent = count;
+}
+
+// at: the moment (audio clock) agreed with another device for the first sound of the count-in
+// (a duet). The microphone stays open through such a flight: letting go of it can re-route a
+// phone's sound, and with it how late the sound is.
+async function startSong(song, modeOverride, at = 0) {
   const mode = modeOverride || settings.mode;
+  if (!at) duetNote = '';
   try {
     await audio.unlock(); // first thing in the tap: this is what lets sound play
   } catch (err) {
@@ -296,7 +412,7 @@ async function startSong(song, modeOverride) {
   }
   clearTimeout(micIdleTimer);
   if (mode !== 'mic') {
-    releaseMic();
+    if (!at) releaseMic();
   } else if (!game.inject) {
     try {
       await mic.start();
@@ -315,7 +431,7 @@ async function startSong(song, modeOverride) {
   $('#menu').hidden = true;
   hideSheets();
   $('#hud').hidden = false;
-  $('#hudTitle').textContent = song.title;
+  $('#hudTitle').textContent = at ? `Duet · ${song.title}` : song.title;
   keepAwake(true);
   doneAt = 0;
   game.touch.on = false;
@@ -331,6 +447,7 @@ async function startSong(song, modeOverride) {
     guideVol: settings.guideVol,
     metronome: settings.metronome,
     offsetMs: settings.offsetMs,
+    at,
   });
   hudCache = {};
 }
@@ -361,6 +478,7 @@ game.onEvent = (type, data) => {
     }
     showSheet('#pause');
     if (game.mode === 'mic') releaseMicSoon(); // a long pause does not keep the microphone; resuming opens it again
+    else releaseMic(); // a duet's flight: the two are out of step from here, and nothing listens
   } else if (type === 'resume') {
     applyFingers(); // the note of a finger that is still down sounds again; one that lifted meanwhile is over
   } else if (type === 'echo') {
@@ -377,6 +495,7 @@ game.onEvent = (type, data) => {
     doneAt = performance.now();
     keepAwake(false);
     if (data.mode === 'mic') releaseMicSoon();
+    else releaseMic(); // a duet's flight held it open
     showResults(data);
   }
 };
@@ -548,7 +667,7 @@ function showResults(r) {
     <p class="key"><i class="hit"></i> in tune <i class="part"></i> partly <i class="miss"></i> missed <span>above the line: sharp · below: flat</span></p></div>`;
   el.querySelector('.strip').replaceWith(strip);
   $('#btnAgain').textContent = 'Play again';
-  $('#btnAgain').onclick = () => startSong(song);
+  $('#btnAgain').onclick = () => fly(song);
   const slower = $('#btnSlower');
   slower.hidden = settings.speed <= 0.5 || pct >= 90;
   slower.textContent = `Slower (${Math.round(Math.max(0.5, settings.speed - 0.1) * 100)}%)`;
@@ -579,7 +698,7 @@ function flightReportText() {
     bpm: song.bpm * o.speed,
     spb: game.spb,
     settings: `guide ${o.guide} at ${Math.round(o.guideVol * 100)}%, in tune within ${o.tolCents} cents, timing offset ${o.offsetMs} ms, metronome ${o.metronome ? 'on' : 'off'}`,
-    lines: diagnostics().split('\n'),
+    lines: diagnostics().split('\n').concat(duetNote ? [duetNote] : []),
     echo: game.echo,
     pips: game.shortGuide,
     results: game.results,
@@ -917,6 +1036,7 @@ function frame(ms) {
     if (tr.length > 500) tr.splice(0, 100);
     f = { time: t, song: null, beat, shipMidi: midi, voiced: true, cents: 0, frameState: ST_NONE, targetIdx: 0, trail: tr, state: 'idle', mode: 'attract', showMeter: false, tilesPerSec: 1.6 };
     if (checking) updateSoundCheck(t);
+    if (duo) updateDuet();
   }
   renderer.draw(f);
 }
@@ -1061,6 +1181,7 @@ document.addEventListener('visibilitychange', () => {
       showSheet('#pause');
     }
     if (checking) hideSheets();
+    if (duo) endDuet(''); // the ticks stop with the pictures: the two start again
     releaseMic(); // nothing listens from a page that is not showing; resuming opens it again
   } else if (screen === 'game' && game.state !== 'done') {
     keepAwake(true);
@@ -1106,8 +1227,16 @@ $('#songs').addEventListener('click', (ev) => {
   const b = ev.target.closest('button.song');
   if (!b) return;
   const song = songs.find((s) => s.id === b.dataset.id);
-  if (song) startSong(song);
+  if (song) fly(song);
 });
+
+$('#duetRoles').addEventListener('click', (ev) => {
+  const b = ev.target.closest('button[data-duet]');
+  if (!b) return;
+  duetRole = b.dataset.duet;
+  renderMenu();
+});
+$('#duetCancel').addEventListener('click', () => endDuet(''));
 
 $('#options').addEventListener('click', (ev) => {
   const b = ev.target.closest('[data-opt]');
@@ -1182,4 +1311,4 @@ loadImage(window.ZX_ATLAS || 'atlas.png')
 
 // Handles for the automated tests (tests/e2e). They are set only in a browser that says it is
 // being driven by automation, so the page a visitor gets has none.
-if (navigator.webdriver) window.__zx = { game, audio, mic, renderer, songs, settings, store, startSong, showMenu, diagnostics, flightReportText, fingers, inputLog };
+if (navigator.webdriver) window.__zx = { game, audio, mic, renderer, songs, settings, store, startSong, showMenu, duetState: () => (duo ? duo.duet : null), diagnostics, flightReportText, fingers, inputLog };

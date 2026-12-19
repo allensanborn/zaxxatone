@@ -251,12 +251,29 @@ export class AudioEngine {
   //       clicks (bool, true unless given: click on each count-in beat),
   //       pips (bool: the pings are the short ones, for when the microphone is listening),
   //       onPing(time, isCountIn, midi): called for every pitched guide sound as it is scheduled.
+  // A plain tone of an exact length, for the duet's ticks (see duet.js).
+  tone(hz, when, len, edge, level = 0.35) {
+    const ctx = this.ctx;
+    const osc = ctx.createOscillator();
+    osc.frequency.value = hz;
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0, when);
+    env.gain.linearRampToValueAtTime(level, when + edge);
+    env.gain.setValueAtTime(level, when + len - edge);
+    env.gain.linearRampToValueAtTime(0, when + len);
+    osc.connect(env).connect(this.master);
+    osc.start(when);
+    osc.stop(when + len + 0.01);
+  }
+
+  // opts.at: the moment (audio clock) of the first sound of the count-in, where it has been
+  // agreed with another device (a duet); otherwise it is a little while from now.
   startRun(song, opts) {
     this.stopRun();
     const ctx = this.ctx;
     const spb = 60 / (song.bpm * opts.speed);
     const countIn = countInBeats(song);
-    const t0 = ctx.currentTime + 0.8; // quiet lead-in: lets the game measure room noise
+    const t0 = opts.at > ctx.currentTime ? opts.at : ctx.currentTime + 0.8; // quiet lead-in: lets the game measure room noise
     const beat0 = t0 + countIn * spb;
 
     const bus = ctx.createGain();

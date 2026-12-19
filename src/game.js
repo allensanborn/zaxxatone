@@ -154,6 +154,7 @@ export class Game {
     if (this._calib) this._calib.clicked = clicks;
     const run = audio.startRun(song, {
       speed: opts.speed,
+      at: opts.at,
       guide,
       guideVol: listen ? Math.max(opts.guideVol, 0.6) : opts.guideVol,
       metronome: opts.metronome,

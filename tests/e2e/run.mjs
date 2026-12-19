@@ -2443,7 +2443,205 @@ async function flowFingers() {
   return out;
 }
 
+// Two copies of the game, each in a frame of one page, wired to each other the way two devices
+// in a room are: each one's "microphone" is its own sound, late by what its speaker and
+// microphone take, plus the other one's, faint, plus a little noise. One starts a duet and the
+// other joins it; the two flights have to begin at the same moment in the room.
+async function flowDuet() {
+  const out = [];
+  const dir = path.join(work, 'duet');
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.cpSync(path.join(root, 'dist/site'), dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, 'two.html'),
+    '<!DOCTYPE html><title>two devices</title><style>html,body{height:100%;margin:0;background:#000;display:flex}iframe{border:0;width:50%;height:100%}</style><iframe id="a" src="index.html?duet"></iframe><iframe id="b" src="index.html?duet"></iframe>',
+  );
+  const site = await serveDir(dir);
+  const browser = await launch({ args: BASE_ARGS });
+  try {
+    const context = await browser.newContext({ viewport: { width: 900, height: 700 }, deviceScaleFactor: 1 });
+    const page = await context.newPage();
+    const problems = [];
+    page.on('console', (m) => {
+      if (m.type() === 'error' || m.type() === 'warning') problems.push(`${m.type()}: ${m.text()}`);
+    });
+    page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+    await page.goto(`http://127.0.0.1:${site.address().port}/two.html`);
+    // on trial: the plain address does not offer it
+    await page.goto(`http://127.0.0.1:${site.address().port}/index.html`);
+    await page.waitForFunction(() => window.__zx && window.__zx.songs.length > 0);
+    await page.click('#modes button[data-mode="touch"]');
+    out.push(['duet: not offered on the plain address, only with ?duet', await page.evaluate(() => document.querySelector('#duetRow').hidden), '']);
+    await page.goto(`http://127.0.0.1:${site.address().port}/two.html`);
+    const A = await (await page.waitForSelector('#a')).contentFrame();
+    const B = await (await page.waitForSelector('#b')).contentFrame();
+    for (const f of [A, B]) {
+      await f.waitForFunction(() => window.__zx && window.__zx.songs.length > 0, null, { timeout: 15000 });
+      await f.click('#modes button[data-mode="listen"]');
+    }
+    out.push(['duet: not offered in Demo', await A.evaluate(() => document.querySelector('#duetRow').hidden), '']);
+    for (const f of [A, B]) {
+      await f.click('#modes button[data-mode="touch"]');
+      await f.evaluate(() => window.__zx.audio.unlock());
+    }
+    out.push(['duet: offered in Touch, and off until asked for', await A.evaluate(() => !document.querySelector('#duetRow').hidden && document.querySelector('#duetRoles button[data-duet=""]').getAttribute('aria-pressed') === 'true' && document.querySelector('#duetHelp').hidden), '']);
+
+    // the room. How late each device's speaker is, and its microphone (s)
+    const OUT = { a: 0.03, b: 0.04 };
+    const IN = { a: 0.015, b: 0.03 };
+    const LOOP = { a: OUT.a + IN.a, b: OUT.b + IN.b };
+    await page.evaluate(({ OUT, IN }) => {
+      const zx = { a: document.querySelector('#a').contentWindow.__zx, b: document.querySelector('#b').contentWindow.__zx };
+      const outOf = {};
+      const speaker = {};
+      for (const k of ['a', 'b']) {
+        const ctx = zx[k].audio.ctx;
+        speaker[k] = ctx.createDelay(1);
+        speaker[k].delayTime.value = OUT[k];
+        zx[k].audio.master.connect(speaker[k]);
+        outOf[k] = ctx.createMediaStreamDestination();
+        speaker[k].connect(outOf[k]);
+      }
+      window.__room = {};
+      for (const [k, other] of [['a', 'b'], ['b', 'a']]) {
+        const ctx = zx[k].audio.ctx;
+        const mix = ctx.createGain();
+        const late = (node) => {
+          const d = ctx.createDelay(1);
+          d.delayTime.value = IN[k];
+          node.connect(d);
+          return d;
+        };
+        const ownGain = ctx.createGain();
+        ownGain.gain.value = 0.6;
+        speaker[k].connect(ownGain).connect(mix);
+        const from = ctx.createMediaStreamSource(outOf[other].stream);
+        const theirs = ctx.createGain();
+        theirs.gain.value = 0.1;
+        from.connect(theirs).connect(mix);
+        const hiss = ctx.createBufferSource();
+        const nb = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+        const d = nb.getChannelData(0);
+        for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * 0.002;
+        hiss.buffer = nb;
+        hiss.loop = true;
+        hiss.connect(mix);
+        hiss.start();
+        zx[k].mic.attachNode(late(mix));
+        // for the measurement: this device's own sound and the other's, as its microphone gets them
+        const tap = (node) => {
+          const an = ctx.createAnalyser();
+          an.fftSize = 32768;
+          late(node).connect(an);
+          return an;
+        };
+        window.__room[k] = { ctx, own: tap(ownGain), theirs: tap(theirs), zx: zx[k], quiet: () => (ownGain.gain.value = 0), loud: () => (ownGain.gain.value = 0.6) };
+      }
+    }, { OUT, IN });
+
+    // the one who joins is ready first, and waits
+    await B.click('#duetRoles button[data-duet="follow"]');
+    out.push(['duet: choosing a part explains what to do', await B.evaluate(() => /same song/.test(document.querySelector('#duetHelp').innerText)), '']);
+    await B.click('button.song[data-id="warm-up"]');
+    await B.waitForFunction(() => !document.querySelector('#duet').hidden);
+    const checking = await B.evaluate(() => ({ state: window.__zx.duetState().state, text: document.querySelector('#duetText').innerText }));
+    out.push(['duet: a device first checks that it can hear itself', checking.state === 'checking' && /hear itself/.test(checking.text), JSON.stringify(checking)]);
+    await B.waitForFunction(() => window.__zx.duetState().state === 'listening', null, { timeout: 5000 });
+    await sleep(1200);
+    const waiting = await B.evaluate(() => ({ state: window.__zx.duetState() && window.__zx.duetState().state, text: document.querySelector('#duetText').innerText, game: window.__zx.game.state }));
+    out.push(['duet: the one who joins listens, and starts nothing by itself', waiting.state === 'listening' && /Listening/.test(waiting.text) && waiting.game === 'idle', JSON.stringify(waiting)]);
+    if (wantShots) await page.screenshot({ path: path.join(work, 'shots', 'duet-waiting.png') });
+
+    await A.click('#duetRoles button[data-duet="lead"]');
+    await A.click('button.song[data-id="warm-up"]');
+    await A.waitForFunction(() => /Ticking|answering/.test(document.querySelector('#duetText').innerText), null, { timeout: 5000 });
+    // the two line up and count down together
+    for (const f of [A, B]) await f.waitForFunction(() => window.__zx.duetState() && window.__zx.duetState().state === 'counting', null, { timeout: 30000 });
+    await sleep(100);
+    const counting = await page.evaluate(() => {
+      const of = (id) => {
+        const w = document.querySelector(id).contentWindow;
+        const d = w.__zx.duetState();
+        return { state: d && d.state, count: w.document.querySelector('#duetCount').innerText, loop: d && d.loop, known: d && d.loopKnown };
+      };
+      return { a: of('#a'), b: of('#b') };
+    });
+    if (wantShots) await page.screenshot({ path: path.join(work, 'shots', 'duet-counting.png') });
+    out.push(['duet: both show the countdown, with the same number', counting.a.state === 'counting' && counting.b.state === 'counting' && /^[1-8]$/.test(counting.a.count) && Math.abs(Number(counting.a.count) - Number(counting.b.count)) <= 1, JSON.stringify(counting)]);
+    out.push([
+      'duet: each device has measured how late its own sound is',
+      counting.a.known && counting.b.known && Math.abs(counting.a.loop - LOOP.a) < 0.012 && Math.abs(counting.b.loop - LOOP.b) < 0.012,
+      `${Math.round(counting.a.loop * 1000)} ms for ${LOOP.a * 1000}, ${Math.round(counting.b.loop * 1000)} ms for ${LOOP.b * 1000}`,
+    ]);
+    for (const f of [A, B]) await f.waitForFunction(() => window.__zx.game.state === 'countin', null, { timeout: 15000 });
+    // The first click of each count-in, as the joiner's microphone gets them: together.
+    const m = await page.evaluate(async () => {
+      const first = (an, ctx, from) => {
+        const buf = new Float32Array(an.fftSize);
+        an.getFloatTimeDomainData(buf);
+        const end = ctx.currentTime;
+        const t = (i) => end - (buf.length - 1 - i) / ctx.sampleRate;
+        let peak = 0;
+        for (let i = 0; i < buf.length; i++) if (t(i) > from) peak = Math.max(peak, Math.abs(buf[i]));
+        for (let i = 0; i < buf.length; i++) if (t(i) > from && Math.abs(buf[i]) > peak * 0.2) return t(i);
+        return NaN;
+      };
+      const res = {};
+      for (const k of ['a', 'b']) {
+        const r = window.__room[k];
+        const t0 = r.zx.game.run.t0;
+        while (r.ctx.currentTime < t0 + 0.3) await new Promise((ok) => setTimeout(ok, 20));
+        // after the last tick of the countdown has died away, before the count-in
+        res[k] = { t0, own: first(r.own, r.ctx, t0 - 0.3) - t0, theirs: first(r.theirs, r.ctx, t0 - 0.3) - t0, title: r.zx.game.song.title, mode: r.zx.game.mode };
+      }
+      return res;
+    });
+    const gap = m.b.theirs - m.b.own;
+    out.push(['duet: at the joiner’s microphone the two count-ins begin within 10 ms of each other', Math.abs(gap) < 0.01, `${(gap * 1000).toFixed(1)} ms (own ${(m.b.own * 1000).toFixed(1)} ms after asking, the other's ${(m.b.theirs * 1000).toFixed(1)})`]);
+    const back = m.a.theirs - m.a.own;
+    out.push(['duet: at the starter’s microphone the joiner is late by no more than the sound’s way there and back', back > -0.01 && back < 0.2, `${(back * 1000).toFixed(1)} ms`]);
+    const hud = await page.evaluate(() => ['#a', '#b'].map((id) => document.querySelector(id).contentWindow.document.querySelector('#hudTitle').innerText));
+    out.push(['duet: both fly the song, in Touch, and say it is a duet', m.a.mode === 'touch' && m.b.mode === 'touch' && hud.every((h) => /^Duet · /.test(h)), hud.join(' | ')]);
+    const report = await B.evaluate(() => window.__zx.flightReportText());
+    out.push(['duet: the flight report says how the two were lined up', /duet: joined here; this device's sound, out and in again: \d+ ms, measured, at level [\d.]+; ticks of the other device heard: \d+/.test(report), (report.split('\n').find((l) => /duet:/.test(l)) || '').trim()]);
+    if (wantShots) await page.screenshot({ path: path.join(work, 'shots', 'duet-flying.png') });
+
+    // back on the menu: a device alone ticks, says what to do, and stops at Cancel
+    await A.evaluate(() => window.__zx.showMenu());
+    await B.evaluate(() => window.__zx.showMenu());
+    await A.click('button.song[data-id="warm-up"]');
+    await A.waitForFunction(() => /Ticking/.test(document.querySelector('#duetText').innerText), null, { timeout: 5000 });
+    await sleep(2500);
+    const alone = await A.evaluate(() => ({ state: window.__zx.duetState().state, heard: window.__zx.duetState().heard, game: window.__zx.game.state }));
+    out.push(['duet: a starter that gets no answer goes on ticking and starts nothing', alone.state === 'ticking' && alone.heard === 0 && alone.game === 'idle', JSON.stringify(alone)]);
+    await A.click('#duetCancel');
+    // a device with its volume down: it does not begin, and asks for more
+    await page.evaluate(() => window.__room.a.quiet());
+    await A.click('button.song[data-id="warm-up"]');
+    await A.waitForFunction(() => /Turn the volume up/.test(document.querySelector('#duetText').innerText), null, { timeout: 6000 });
+    await sleep(1500);
+    const low = await A.evaluate(() => ({ state: window.__zx.duetState().state, unheard: window.__zx.duetState().unheard }));
+    out.push(['duet: a device that cannot hear itself asks for the volume to be turned up, and does not begin', low.state === 'checking' && low.unheard, JSON.stringify(low)]);
+    await page.evaluate(() => window.__room.a.loud());
+    await A.waitForFunction(() => window.__zx.duetState().state === 'ticking', null, { timeout: 6000 });
+    out.push(['duet: with the volume up it finds itself and goes on', /Ticking/.test(await A.evaluate(() => document.querySelector('#duetText').innerText)), '']);
+    await A.click('#duetCancel');
+    const after = await A.evaluate(() => ({ sheet: document.querySelector('#duet').hidden, duet: window.__zx.duetState(), menu: !document.querySelector('#menu').hidden }));
+    out.push(['duet: Cancel puts the sheet away and stops the ticking', after.sheet && after.duet === null && after.menu, JSON.stringify(after)]);
+    await A.click('#duetRoles button[data-duet=""]');
+    await A.click('button.song[data-id="warm-up"]');
+    await A.waitForFunction(() => window.__zx.game.state === 'countin', null, { timeout: 10000 });
+    out.push(['duet: with Duet off a song starts as it always did', await A.evaluate(() => document.querySelector('#hudTitle').innerText === window.__zx.game.song.title), '']);
+    out.push(['duet: no console errors', problems.length === 0, problems.join(' | ')]);
+  } finally {
+    await browser.close();
+    site.close();
+  }
+  return out;
+}
+
 const FLOWS = [
+  ['duet', flowDuet],
   ['engines', flowEngines],
   ['stored-data', flowStoredData],
   ['hostile-midi', flowHostileMidi],
